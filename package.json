@@ -1,0 +1,57 @@
+{
+  "name": "atlas-market-mcp",
+  "version": "0.1.0",
+  "description": "Keyless crypto perp market-data MCP server: funding, open interest, order books, tickers and basis from Binance USDS-M, Bybit linear and Hyperliquid. Public read-only data, no API keys.",
+  "license": "MIT",
+  "author": "Trader Atlas",
+  "homepage": "https://github.com/Atlas-AT/atlas-market-mcp#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Atlas-AT/atlas-market-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Atlas-AT/atlas-market-mcp/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "crypto",
+    "funding-rate",
+    "open-interest",
+    "orderbook",
+    "binance",
+    "bybit",
+    "hyperliquid",
+    "perpetuals"
+  ],
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "atlas-market-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "smoke": "tsx scripts/smoke.ts",
+    "start": "node dist/index.js",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
