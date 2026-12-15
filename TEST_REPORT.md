@@ -230,7 +230,7 @@ There is no public liquidation feed, so the tool returns `not_supported` for Hyp
 | R3-1 | High (test hygiene) | Four round 1-2 tests called `get_recent_liquidations` with no fake socket and so opened real WebSockets, timing out at 5 s each. | Fixed by the tester in the tests (explicit socket guards). No implementation change. |
 | R3-2 | Medium | When Bybit rejected the subscription itself, the row was `ok: true, status: "partial"` with an empty summary, so a Bybit-only call was not flagged `isError`. | Fixed in `src/liquidations/stream.ts` and `src/liquidations/index.ts`: a rejected subscription is now an `ok: false` row with the typed error (`unknown_symbol`). Test updated, suite re-run: 427 / 427. |
 | R3-3 | Low | A connection that drops with 250 ms or less left in the window is not retried and ends as `partial`. | Left as is (a reconnect could not complete in time). Covered by a test. |
-| R3-4 | Nit | Each event's `notional_usd` is rounded to cents while the summary rounds the exact total, so the two can differ by a few cents. | Left as is; the summary is the more accurate figure. |
+| R3-4 | Nit | Each event's `notional_usd` is rounded to cents while the summary rounds the exact total, so the two can differ by a few cents. | Initially left as is; **fixed in the follow-up below** after a live smoke run flagged it. |
 | R3-5 | Nit | Binance's whole-market stream includes USDC-margined contracts (`ETHUSDC`) that share `symbol: "ETH"` with `ETHUSDT`. | Documented in the README (`exchangeSymbol` distinguishes them). |
 | R3-6 | Nit | A call takes the window plus 1-3 s of setup (30 s window: 32.1 s). | Documented in the README. |
 
@@ -239,6 +239,59 @@ There is no public liquidation feed, so the tool returns `not_supported` for Hyp
 - Geo-block (451 / 403), rate-limit and reconnect paths: mocks only; no block or drop occurred live.
 - The real `ws` adapter in `src/ws.ts` (mapping a refused upgrade to an HTTP status) has no unit test; it was exercised only by the successful live runs.
 - The Bybit subscription-rejection path (R3-2): mocked test only.
+
+## Round 3 follow-up: summary totals did not add up
+
+Date: 2026-12-15. Lead: Claude Fable 5.2 (fixed the implementation). Tester: Opus 5.5 (`claude-opus-5-5`, self-reported; wrote and ran every test and smoke run). This supersedes finding R3-4 above, which had been left as a nit.
+
+### The bug
+
+A live smoke re-run flagged `liquidations (a)#2 | binance | !! INCONSISTENT | summary notional mismatch events`. Each listed event's `notional_usd` was rounded to cents on its own, while `summarize()` in `src/liquidations/index.ts` added up the raw values and rounded the total once. On a busy window the totals therefore did not equal the sum of the per-event values shown. Smallest case: three events of raw 0.333 were listed as 0.33 each (0.99 together) while the summary said 1.00.
+
+### The fix
+
+`summarize()` now rounds each event to whole cents first, exactly as it is listed, sums the integer cents and converts once. Per side, per exchange and overall, every total is exactly the sum of the listed per-event `notional_usd` values, with no float drift. (When a row is truncated at 200 events, the summary still covers every observed event, as before.)
+
+### Unit tests
+
+```
+ Test Files  13 passed (13)
+      Tests  432 passed (432)
+```
+
+432 passed, 0 failed, 0 skipped (427 before; 5 new in `test/liq-rounding.test.ts`).
+
+- New tests: the 3 x 0.333 case; 150 long + 150 short fractional events through `summarize`; 500 large notionals (no drift); 180 events per exchange through the real tool path with the fake socket, checking per-side, per-exchange and overall totals in integer cents and with epsilon 1e-6; a truncated case (260 events, 200 listed).
+- Each dataset also asserts that the old formula (round the raw sum) differs from the sum of rounded events by at least a cent, so the data demonstrably triggers the old bug.
+- Two existing tests had pinned the old rounding and failed against the fix; the tester updated them (`test/liq-tool.test.ts` 3 x 0.333 now expects 0.99; `test/liq-parse.test.ts` long side now expects 100, not 100.01).
+- Not done: the new tests were not executed against the pre-fix source itself; the evidence is the in-test old-formula assertions and the two old tests failing on the fix.
+
+### Smoke check tightened
+
+`scripts/smoke.ts` now requires the summary to equal the listed events within 1e-6 (was 0.02), per side and in total, for every row that is not truncated; it also checks that `byExchange` matches the rows and that `overall` equals the sum over exchanges, and prints the arithmetic per row.
+
+### Live smoke runs
+
+Five runs were made after the fix. **No run showed an INCONSISTENT flag or any summary mismatch.**
+
+| Run | Exit code | Totals | Verdict |
+| --- | --- | --- | --- |
+| 1 | 1 | 81 rows, 70 ok, 1 unexpected, 56.6 s | FAIL: Bybit ARK price check (6.46% off last price) |
+| 2 | 1 (inferred from the script's rule) | 81 rows, 68 ok, 3 unexpected, 53.9 s | FAIL: 3 x Bybit ARK price check (15.0-15.6%) |
+| 3 | 0 (inferred) | 81 rows, 71 ok, 0 unexpected, 55.5 s | PASS |
+| 4 (after the smoke-check correction below) | 0 | 85 rows, 72 ok, 0 unexpected, 96.9 s | **PASS** |
+| 5 | 0 | 85 rows, 72 ok, 0 unexpected, 92.9 s | **PASS** |
+
+Runs 1 and 2 failed on a flaw in the smoke script, not in the implementation: it compared Bybit's liquidation price (a bankruptcy price, triggered off the mark price) with the last traded price at a 3% limit, and on ARKUSDT mark (about 0.1787) and last (0.1516) had diverged, so real events at 0.158-0.175 were flagged. The tester corrected the check (Bybit: within 10% of mark or last; Binance: within 3% of last or mark) and left every other check unchanged. Runs 4 and 5 are the two full runs on the final script. Exit codes for runs 4 and 5 come from the command returning without error rather than a printed `$?`.
+
+Arithmetic on the busiest rows of runs 4 and 5 (sum of listed events vs summary):
+
+```
+binance: listed=9  | long 14434.600000 = 14434.6 | short 652.560000 = 652.56     | total 15087.160000 = 15087.16
+bybit:   listed=10 | long 126.380000 = 126.38    | short 23927.760000 = 23927.76 | total 24054.140000 = 24054.14
+```
+
+Not verified live: no live row was truncated or carried more than 22 events, so the many-event case is covered by the unit tests only; the corrected price check did not meet another market with a wide mark/last gap.
 
 ## How to reproduce
 

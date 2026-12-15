@@ -165,7 +165,7 @@ describe("tool: symbol mode, both feeds ok", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("events are listed in time order and notional is rounded to cents (summary uses unrounded sums)", async () => {
+  it("events are listed in time order and notional is rounded to cents (summary = sum of listed cents)", async () => {
     installFetch(route());
     const ws = installFakeWs();
     const st = track(run("get_recent_liquidations", { symbol: "BTC", exchange: "binance", window_seconds: 1 }));
@@ -177,8 +177,10 @@ describe("tool: symbol mode, both feeds ok", () => {
     await finishWindow(1000);
     const r = st.r!.data.results[0];
     expect(r.events.map((e: any) => e.time_ms)).toEqual([T0 + 100, T0 + 300, T0 + 500]);
-    expect(r.events[0].notional_usd).toBe(0.33);
-    expect(r.summary.notional_usd).toBe(1); // 0.999 -> 1.00
+    expect(r.events.map((e: any) => e.notional_usd)).toEqual([0.33, 0.33, 0.33]);
+    // Summary equals the sum of the listed values (3 x 0.33), not round(0.999) = 1.00.
+    expect(r.summary.notional_usd).toBe(0.99);
+    expect(r.summary.long_liquidated).toEqual({ count: 3, notional_usd: 0.99 });
   });
 
   it("PEPE resolves to 1000PEPEUSDT on both exchanges (stream and topic)", async () => {

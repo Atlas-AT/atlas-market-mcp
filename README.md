@@ -141,7 +141,7 @@ Each event is normalised to:
 
 `side` says whose position was closed out: `long_liquidated` or `short_liquidated`. On Binance the feed gives the side of the liquidation *order* (`SELL` closes a long, so a long was liquidated). On Bybit the feed gives the *position* side (per Bybit's docs, `Buy` means a long position was liquidated). Both are mapped to the same two values.
 
-The result also carries `summary.overall` and `summary.byExchange` (count and `notional_usd` in total and by side), per-exchange `stats` (messages received, malformed messages skipped, reconnects) and `notes`. If more than 200 events are seen on one exchange, the 200 largest are listed and the summary still covers all of them. A dropped connection is re-established once within the window; if that fails the row is marked `status: "partial"` with the events collected so far and the error. Exchanges fail independently: a geo-blocked Binance still leaves the Bybit rows intact.
+The result also carries `summary.overall` and `summary.byExchange` (count and `notional_usd` in total and by side), per-exchange `stats` (messages received, malformed messages skipped, reconnects) and `notes`. Every `notional_usd` is rounded to cents per event and the totals are the exact sum of those rounded values, so the summary always adds up to the rows. If more than 200 events are seen on one exchange, the 200 largest are listed and the summary still covers all of them. A dropped connection is re-established once within the window; if that fails the row is marked `status: "partial"` with the events collected so far and the error. Exchanges fail independently: a geo-blocked Binance still leaves the Bybit rows intact.
 
 ## Symbols
 

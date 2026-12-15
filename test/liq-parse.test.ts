@@ -357,12 +357,13 @@ describe("summarize", () => {
   const ev = (side: "long_liquidated" | "short_liquidated", n: number) =>
     ({ exchange: "binance", symbol: "X", exchangeSymbol: "XUSDT", side, price: 1, qty: n, notional_usd: n, time: "", time_ms: 0 }) as const;
 
-  it("counts and notional by side, rounded to cents", () => {
+  it("counts and notional by side: each event rounded to cents, then summed", () => {
+    // 100.004 -> 100.00, 0.002 -> 0.00 (old raw-sum rounding gave 100.01), 50.556 -> 50.56
     const s = summarize([ev("long_liquidated", 100.004), ev("long_liquidated", 0.002), ev("short_liquidated", 50.556)]);
     expect(s).toEqual({
       count: 3,
       notional_usd: 150.56,
-      long_liquidated: { count: 2, notional_usd: 100.01 },
+      long_liquidated: { count: 2, notional_usd: 100 },
       short_liquidated: { count: 1, notional_usd: 50.56 },
     });
   });

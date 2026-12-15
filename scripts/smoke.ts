@@ -75,6 +75,8 @@ const samplers: Record<string, (r: any) => string> = {
 // ---- get_recent_liquidations (live WebSocket) ----------------------------------------------
 const LIQ_MIN_ROWS = 3;
 const LIQ_MAX_ATTEMPTS = 4;
+/** Summary totals are integer cents summed; they must equal the listed per-event values exactly (float noise only). */
+const LIQ_EPS = 1e-6;
 
 function liqLine(tool: string, symbol: string, exchange: string, status: string, sample: string, expected: boolean) {
   lines.push({ tool, symbol, exchange, status, sample, expected });
@@ -108,11 +110,50 @@ function checkLiqRow(r: any): string[] {
   }
   const s = r.summary;
   if (r.eventsReturned !== events.length) probs.push(`eventsReturned ${r.eventsReturned} != ${events.length}`);
-  if (s && s.count === events.length) {
-    if (s.long_liquidated.count !== longs || s.short_liquidated.count !== shorts) probs.push("summary side counts mismatch events");
-    if (Math.abs(s.long_liquidated.notional_usd - ln) > 0.02 || Math.abs(s.short_liquidated.notional_usd - sn) > 0.02) probs.push("summary notional mismatch events");
+  if (!s) {
+    probs.push("missing summary");
+  } else {
+    // Internal summary consistency (always): sides add up to the total.
+    if (s.long_liquidated.count + s.short_liquidated.count !== s.count) probs.push("summary side counts != count");
+    if (Math.abs(s.long_liquidated.notional_usd + s.short_liquidated.notional_usd - s.notional_usd) > LIQ_EPS) probs.push("summary side notionals != total");
+    if (r.eventsTruncated === true) {
+      // The summary covers every observed event, the list only the largest 200.
+      if (!(s.count > events.length)) probs.push(`truncated but summary count ${s.count} <= listed ${events.length}`);
+    } else {
+      if (s.count !== events.length) probs.push(`summary count ${s.count} != listed ${events.length}`);
+      if (s.long_liquidated.count !== longs || s.short_liquidated.count !== shorts) probs.push("summary side counts mismatch events");
+      if (Math.abs(s.long_liquidated.notional_usd - ln) > LIQ_EPS || Math.abs(s.short_liquidated.notional_usd - sn) > LIQ_EPS || Math.abs(s.notional_usd - (ln + sn)) > LIQ_EPS) {
+        probs.push(
+          `summary notional mismatch events (long ${s.long_liquidated.notional_usd} vs ${ln.toFixed(6)}, short ${s.short_liquidated.notional_usd} vs ${sn.toFixed(6)}, total ${s.notional_usd} vs ${(ln + sn).toFixed(6)})`,
+        );
+      }
+    }
   }
   return [...new Set(probs)];
+}
+
+/** Top-level summary: byExchange mirrors each ok row's summary; overall == sum over exchanges. */
+function checkLiqTop(d: any): string[] {
+  const probs: string[] = [];
+  const top = d.summary ?? {};
+  const by = top.byExchange ?? {};
+  const okRows = (d.results ?? []).filter((r: any) => r.ok);
+  if (Object.keys(by).sort().join(",") !== okRows.map((r: any) => r.exchange).sort().join(",")) probs.push(`byExchange keys ${Object.keys(by)} != ok rows`);
+  for (const r of okRows) if (JSON.stringify(by[r.exchange]) !== JSON.stringify(r.summary)) probs.push(`byExchange.${r.exchange} != row summary`);
+  const o = top.overall;
+  if (!o) return [...probs, "missing overall"];
+  const sum = (f: (s: any) => number) => Object.values(by).reduce((a: number, s: any) => a + f(s), 0);
+  if (o.count !== sum((s) => s.count)) probs.push(`overall count ${o.count} != sum ${sum((s) => s.count)}`);
+  if (o.long_liquidated.count !== sum((s) => s.long_liquidated.count) || o.short_liquidated.count !== sum((s) => s.short_liquidated.count)) probs.push("overall side counts != sum of exchanges");
+  for (const [label, f] of [
+    ["total", (s: any) => s.notional_usd],
+    ["long", (s: any) => s.long_liquidated.notional_usd],
+    ["short", (s: any) => s.short_liquidated.notional_usd],
+  ] as const) {
+    const want = sum(f);
+    if (Math.abs(f(o) - want) > LIQ_EPS) probs.push(`overall ${label} ${f(o)} != sum of exchanges ${want.toFixed(6)}`);
+  }
+  return probs;
 }
 
 function liqSummaryLine(r: any): string {
@@ -143,6 +184,14 @@ function recordLiq(label: string, res: { data: any; isError: boolean }, out: str
         : `n=${r.summary.count} $${fmt(r.summary.notional_usd)} msgs=${r.stats?.messages} reconn=${r.stats?.reconnects}`;
       liqLine(`liquidations ${label}`, "-", r.exchange, probs.length ? "INCONSISTENT" : `ok ${r.status}`, sample, probs.length === 0);
       for (const p of probs) out.push(`    !! ${p}`);
+      // Arithmetic trace: sum of listed per-event notionals vs summary, per side.
+      const evs: any[] = r.events ?? [];
+      const sumSide = (side: string) => evs.filter((e) => e.side === side).reduce((a, e) => a + e.notional_usd, 0);
+      const l = sumSide("long_liquidated");
+      const sh = sumSide("short_liquidated");
+      out.push(
+        `    arith ${r.exchange}: listed=${evs.length} truncated=${r.eventsTruncated} | long sum(listed)=${l.toFixed(6)} summary=${r.summary.long_liquidated.notional_usd} | short sum(listed)=${sh.toFixed(6)} summary=${r.summary.short_liquidated.notional_usd} | total sum(listed)=${(l + sh).toFixed(6)} summary=${r.summary.notional_usd}`,
+      );
       okRows.push(r);
     } else {
       const t = r.error?.type;
@@ -153,6 +202,11 @@ function recordLiq(label: string, res: { data: any; isError: boolean }, out: str
       }
       liqLine(`liquidations ${label}`, "-", r.exchange, errStatus(r.error ?? {}), String(r.error?.message ?? "").slice(0, 70), expected);
     }
+  }
+  if (okRows.length > 0) {
+    const top = checkLiqTop(d);
+    liqLine(`liquidations ${label}`, "-", "overall", top.length ? "INCONSISTENT" : "ok", top.length ? top.slice(0, 2).join("; ").slice(0, 90) : `overall == sum(byExchange) n=${d.summary.overall.count} $${fmt(d.summary.overall.notional_usd)}`, top.length === 0);
+    for (const p of top) out.push(`    !! overall: ${p}`);
   }
   return okRows;
 }
@@ -187,8 +241,13 @@ async function liquidationChecks(): Promise<string[]> {
     for (const e of evs.slice(0, 8)) out.push(evLine(e));
   }
 
-  // Price sanity: event price vs get_ticker lastPrice on the same exchange (first 3 rows each).
+  // Price sanity (first 3 rows per exchange). Liquidations trigger off the MARK price and
+  // Bybit's event price is the bankruptcy price, so on thin markets it can sit far from last.
+  //  - bybit:   refs = ticker markPrice (fallback lastPrice) and lastPrice; limit 10%.
+  //  - binance: refs = ticker lastPrice and get_basis markPrice (if available); limit 3%.
+  // A row is unexpected only if it is outside the limit versus EVERY reference.
   for (const [ex, evs] of collected) {
+    const limitPct = ex === "bybit" ? 10 : 3;
     for (const e of evs.slice(0, 3)) {
       const tk = await call("get_ticker", { symbols: [e.symbol], exchanges: [ex] });
       const row = (tk?.data.results ?? []).find((r: any) => r.exchange === ex);
@@ -196,10 +255,22 @@ async function liquidationChecks(): Promise<string[]> {
         out.push(`  price check ${ex} ${e.exchangeSymbol}: ticker ${row ? errStatus(row.error) : "missing"}`);
         continue;
       }
-      const dev = ((e.price - row.lastPrice) / row.lastPrice) * 100;
-      const okDev = Math.abs(dev) <= 3;
-      out.push(`  price check ${ex} ${e.exchangeSymbol}: event=${e.price} ticker(${row.exchangeSymbol})=${row.lastPrice} dev=${dev.toFixed(3)}% ${okDev ? "OK" : "!! >3%"}`);
-      liqLine("liquidations price-check", e.symbol, ex, okDev ? "ok" : "PRICE OFF", `event=${e.price} last=${row.lastPrice} dev=${dev.toFixed(2)}%`, okDev);
+      const refs: Array<[string, number]> = [];
+      if (ex === "bybit") {
+        if (typeof row.markPrice === "number" && row.markPrice > 0) refs.push(["mark", row.markPrice]);
+        refs.push(["last", row.lastPrice]);
+      } else {
+        refs.push(["last", row.lastPrice]);
+        const bs = await call("get_basis", { symbols: [e.symbol], exchanges: [ex] });
+        const brow = (bs?.data.results ?? []).find((r: any) => r.exchange === ex);
+        if (brow?.ok && typeof brow.markPrice === "number" && brow.markPrice > 0) refs.push(["basisMark", brow.markPrice]);
+      }
+      const devs = refs.map(([name, p]) => ({ name, p, dev: ((e.price - p) / p) * 100 }));
+      const best = devs.reduce((a, b) => (Math.abs(b.dev) < Math.abs(a.dev) ? b : a));
+      const okDev = Math.abs(best.dev) <= limitPct;
+      const detail = devs.map((d) => `${d.name}=${d.p} dev=${d.dev.toFixed(3)}%`).join(" ");
+      out.push(`  price check ${ex} ${e.exchangeSymbol}: event=${e.price} ${detail} ref=${best.name} limit=${limitPct}% ${okDev ? "OK" : `!! >${limitPct}% vs all refs`}`);
+      liqLine("liquidations price-check", e.symbol, ex, okDev ? "ok" : "PRICE OFF", `event=${e.price} ref=${best.name}=${best.p} dev=${best.dev.toFixed(2)}% lim=${limitPct}%`, okDev);
     }
   }
 

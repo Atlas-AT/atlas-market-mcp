@@ -35,23 +35,40 @@ export interface LiquidationSummary extends SideTotals {
   short_liquidated: SideTotals;
 }
 
-function money(value: number): number {
-  return Math.round(value * 100) / 100;
+/** A USD amount as whole cents. Every reported notional goes through this one rounding. */
+function toCents(value: number): number {
+  return Math.round(value * 100);
 }
 
+function money(value: number): number {
+  return toCents(value) / 100;
+}
+
+/**
+ * Totals by side. Each event is rounded to cents first (exactly as it is
+ * listed) and the integer cents are summed, so every total equals the sum of
+ * the per-event `notional_usd` values a caller sees, with no float drift.
+ */
 export function summarize(events: readonly LiquidationEvent[]): LiquidationSummary {
-  const longs: SideTotals = { count: 0, notional_usd: 0 };
-  const shorts: SideTotals = { count: 0, notional_usd: 0 };
+  let longCount = 0;
+  let shortCount = 0;
+  let longCents = 0;
+  let shortCents = 0;
   for (const e of events) {
-    const bucket = e.side === "long_liquidated" ? longs : shorts;
-    bucket.count++;
-    bucket.notional_usd += e.notional_usd;
+    const cents = toCents(e.notional_usd);
+    if (e.side === "long_liquidated") {
+      longCount++;
+      longCents += cents;
+    } else {
+      shortCount++;
+      shortCents += cents;
+    }
   }
   return {
-    count: longs.count + shorts.count,
-    notional_usd: money(longs.notional_usd + shorts.notional_usd),
-    long_liquidated: { count: longs.count, notional_usd: money(longs.notional_usd) },
-    short_liquidated: { count: shorts.count, notional_usd: money(shorts.notional_usd) },
+    count: longCount + shortCount,
+    notional_usd: (longCents + shortCents) / 100,
+    long_liquidated: { count: longCount, notional_usd: longCents / 100 },
+    short_liquidated: { count: shortCount, notional_usd: shortCents / 100 },
   };
 }
 
