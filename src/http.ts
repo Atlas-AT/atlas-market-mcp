@@ -7,6 +7,14 @@ export interface HttpConfig {
   cacheTtlMs: number;
   /** Max concurrent in-flight requests per exchange. */
   concurrency: number;
+  /**
+   * TTL in ms of the completed-response cache for order-book snapshots.
+   * 0 (the default) disables it: every get_orderbook call fetches a new
+   * snapshot, while identical calls already in flight still share one request.
+   */
+  orderbookCacheTtlMs: number;
+  /** Age in ms above which an order-book snapshot is reported as stale. */
+  orderbookStaleMs: number;
 }
 
 function envInt(name: string, fallback: number, min: number, max: number): number {
@@ -21,6 +29,8 @@ const config: HttpConfig = {
   timeoutMs: envInt("ATLAS_MARKET_TIMEOUT_MS", 8000, 500, 60000),
   cacheTtlMs: envInt("ATLAS_MARKET_CACHE_TTL_MS", 3000, 0, 60000),
   concurrency: envInt("ATLAS_MARKET_CONCURRENCY", 4, 1, 16),
+  orderbookCacheTtlMs: envInt("ATLAS_MARKET_ORDERBOOK_CACHE_TTL_MS", 0, 0, 60000),
+  orderbookStaleMs: envInt("ATLAS_MARKET_ORDERBOOK_STALE_MS", 5000, 100, 600000),
 };
 
 export function getHttpConfig(): Readonly<HttpConfig> {
@@ -33,8 +43,13 @@ export function setHttpConfig(patch: Partial<HttpConfig>): void {
 }
 
 const MAX_CACHE_ENTRIES = 500;
-const cache = new Map<string, { expires: number; value: unknown }>();
-const inflight = new Map<string, Promise<unknown>>();
+/** A fetched body together with the local time its response was received. */
+interface Fetched {
+  value: unknown;
+  fetchedAt: number;
+}
+const cache = new Map<string, Fetched & { expires: number }>();
+const inflight = new Map<string, Promise<Fetched>>();
 
 export function clearCache(): void {
   cache.clear();
@@ -181,11 +196,23 @@ async function doFetch(opts: RequestOptions): Promise<unknown> {
   }
 }
 
+/** Where a response came from. */
+export interface ResponseMeta {
+  /** Epoch ms at which the upstream response was received. Unchanged on cache hits. */
+  fetchedAt: number;
+  /** True when a completed response was served from the TTL cache. */
+  cacheHit: boolean;
+  /** True when this call joined an identical request that was already in flight. */
+  coalesced: boolean;
+}
+
 /**
  * Fetch JSON with timeout, short TTL cache, in-flight de-duplication and a
- * per-exchange concurrency limit. Only successful responses are cached.
+ * per-exchange concurrency limit, and report where the response came from.
+ * Only successful responses are cached; a failed request never falls back to
+ * an older cached body.
  */
-export async function requestJson(opts: RequestOptions): Promise<unknown> {
+export async function requestJsonWithMeta(opts: RequestOptions): Promise<{ value: unknown; meta: ResponseMeta }> {
   const method = opts.method ?? "GET";
   const key = `${method} ${opts.url} ${method === "POST" ? JSON.stringify(opts.body ?? {}) : ""}`;
   const ttl = opts.ttlMs ?? config.cacheTtlMs;
@@ -193,30 +220,44 @@ export async function requestJson(opts: RequestOptions): Promise<unknown> {
 
   if (ttl > 0) {
     const hit = cache.get(key);
-    if (hit && hit.expires > now) return hit.value;
+    if (hit && hit.expires > now) {
+      return { value: hit.value, meta: { fetchedAt: hit.fetchedAt, cacheHit: true, coalesced: false } };
+    }
     if (hit) cache.delete(key);
   }
 
   const pending = inflight.get(key);
-  if (pending) return pending;
+  if (pending) {
+    const shared = await pending;
+    return { value: shared.value, meta: { fetchedAt: shared.fetchedAt, cacheHit: false, coalesced: true } };
+  }
 
   const promise = semaphoreFor(opts.exchange)
     .run(config.concurrency, () => doFetch(opts))
-    .then((value) => {
+    .then((value): Fetched => {
+      const fetchedAt = Date.now();
       if (ttl > 0) {
         if (cache.size >= MAX_CACHE_ENTRIES) {
-          const t = Date.now();
-          for (const [k, v] of cache) if (v.expires <= t) cache.delete(k);
+          for (const [k, v] of cache) if (v.expires <= fetchedAt) cache.delete(k);
           if (cache.size >= MAX_CACHE_ENTRIES) cache.clear();
         }
-        cache.set(key, { expires: Date.now() + ttl, value });
+        cache.set(key, { expires: fetchedAt + ttl, value, fetchedAt });
       }
-      return value;
+      return { value, fetchedAt };
     })
     .finally(() => {
       inflight.delete(key);
     });
 
   inflight.set(key, promise);
-  return promise;
+  const own = await promise;
+  return { value: own.value, meta: { fetchedAt: own.fetchedAt, cacheHit: false, coalesced: false } };
+}
+
+/**
+ * Fetch JSON with timeout, short TTL cache, in-flight de-duplication and a
+ * per-exchange concurrency limit. Only successful responses are cached.
+ */
+export async function requestJson(opts: RequestOptions): Promise<unknown> {
+  return (await requestJsonWithMeta(opts)).value;
 }
