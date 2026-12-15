@@ -2,7 +2,7 @@
   <img src="assets/hero.png" alt="atlas-market-mcp: keyless crypto market data for your AI agent" width="100%">
 </p>
 
-<!-- works-with logo frame goes here -->
+<p align="center"><img src="assets/works-with.png" alt="Works with Claude Code, Claude Desktop, Cursor and Codex" width="100%"></p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
