@@ -1,34 +1,63 @@
+<p align="center">
+  <img src="assets/hero.png" alt="atlas-market-mcp: keyless crypto market data for your AI agent" width="100%">
+</p>
+
 # atlas-market-mcp
 
-Keyless crypto perp market data for AI agents. An [MCP](https://modelcontextprotocol.io) server that gives Claude, Codex, Cursor and any other MCP client live funding rates, open interest, order books, tickers and basis from **Binance USDS-M futures**, **Bybit linear** and **Hyperliquid**, plus liquidations observed live on Binance and Bybit.
-
-- **No API keys, no accounts, no wallets.** Public REST endpoints and public WebSocket market feeds only.
-- **Read-only.** There is no order placement and no private endpoint anywhere in the code.
-- **Honest by design.** If an exchange does not expose something publicly, the tool says so instead of inventing data.
+**Keyless crypto perp market data for AI agents.** An [MCP](https://modelcontextprotocol.io) server that gives Claude, Codex, Cursor and any other MCP client live funding rates, open interest, order books, tickers and basis from **Binance USDS-M futures**, **Bybit linear** and **Hyperliquid**, plus liquidations observed live on Binance and Bybit. It runs locally over stdio, reads only public endpoints, and needs no API keys, no accounts and no wallets.
 
 > Public data only, not financial advice.
 
-## Install
+## Features
 
-Requires Node.js 20 or newer and git. The server speaks MCP over stdio.
+- **No API keys, no accounts, no wallets.** Public REST endpoints and public WebSocket market feeds only.
+- **Read-only.** There is no order placement and no private endpoint anywhere in the code.
+- **Seven tools** covering funding, open interest, order book, ticker, cross-exchange funding spread, basis and live liquidations.
+- **Three venues in one call.** Binance USDS-M, Bybit linear and Hyperliquid, queried in parallel. Symbols are accepted in any common form (`BTC`, `BTCUSDT`, `BTC-USDT`, `BTC/USDT`).
+- **Honest by design.** If an exchange does not expose something publicly, the tool says so (`not_supported`) instead of inventing data.
+- **Typed errors.** Geo-blocks, rate limits, timeouts and unknown symbols come back as structured tool results, never as protocol crashes.
 
-This package is **not published to npm**. Install it straight from GitHub: `npx` clones the repo, installs its dependencies (including TypeScript) and runs the `prepare` script, which builds `dist/`. Alternatively, clone it and build locally.
+## How it works
 
-### From GitHub with npx
+<p align="center">
+  <img src="assets/how-it-works.png" alt="Diagram: AI agent, MCP over stdio, atlas-market-mcp, public Binance, Bybit and Hyperliquid endpoints plus public liquidation WebSocket streams" width="100%">
+</p>
 
-**Claude Code**
+Your MCP client starts `atlas-market-mcp` as a local process and talks to it over stdio. Each tool call fans out to the public endpoints of the exchanges you ask for and returns JSON as text. Liquidations are the one exception: no exchange publishes them over keyless REST, so `get_recent_liquidations` opens read-only public WebSockets for a short window and closes them again.
+
+## Quickstart
+
+<p align="center">
+  <img src="assets/quickstart.png" alt="Quickstart: requirements, add to your client, ask your agent, or build from a clone" width="100%">
+</p>
+
+Requires **Node.js 20 or newer** and **git**. This package is **not published to npm**. `npx` clones the repo from GitHub, installs its dependencies and runs the `prepare` script, which builds `dist/`.
+
+### Claude Code
 
 ```bash
 claude mcp add atlas-market -- npx -y github:Atlas-AT/atlas-market-mcp
 ```
 
-**Claude Desktop** (`claude_desktop_config.json`)
+### Claude Desktop
+
+Add this to `claude_desktop_config.json`, then restart Claude Desktop:
 
 ```json
 { "mcpServers": { "atlas-market": { "command": "npx", "args": ["-y", "github:Atlas-AT/atlas-market-mcp"] } } }
 ```
 
-**Codex** (`~/.codex/config.toml`)
+### Cursor
+
+Add this to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
+
+```json
+{ "mcpServers": { "atlas-market": { "command": "npx", "args": ["-y", "github:Atlas-AT/atlas-market-mcp"] } } }
+```
+
+### Codex
+
+Add this to `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.atlas-market]
@@ -36,13 +65,7 @@ command = "npx"
 args = ["-y", "github:Atlas-AT/atlas-market-mcp"]
 ```
 
-**Cursor** (`.cursor/mcp.json` or `~/.cursor/mcp.json`)
-
-```json
-{ "mcpServers": { "atlas-market": { "command": "npx", "args": ["-y", "github:Atlas-AT/atlas-market-mcp"] } } }
-```
-
-### From a local clone
+### Or build from a local clone
 
 ```bash
 git clone https://github.com/Atlas-AT/atlas-market-mcp.git
@@ -50,21 +73,15 @@ cd atlas-market-mcp
 npm install && npm run build
 ```
 
-Then point each client at the built file, using the absolute path to the clone:
-
-**Claude Code**
+Then point your client at the built file, using the absolute path to the clone:
 
 ```bash
 claude mcp add atlas-market -- node /path/to/atlas-market-mcp/dist/index.js
 ```
 
-**Claude Desktop** (`claude_desktop_config.json`)
-
 ```json
 { "mcpServers": { "atlas-market": { "command": "node", "args": ["/path/to/atlas-market-mcp/dist/index.js"] } } }
 ```
-
-**Codex** (`~/.codex/config.toml`)
 
 ```toml
 [mcp_servers.atlas-market]
@@ -72,11 +89,57 @@ command = "node"
 args = ["/path/to/atlas-market-mcp/dist/index.js"]
 ```
 
-**Cursor** (`.cursor/mcp.json` or `~/.cursor/mcp.json`)
+(The JSON form works for both Claude Desktop and Cursor; the TOML form is for Codex.) You can also run the server directly with `node dist/index.js`; it speaks MCP on stdin/stdout.
 
-```json
-{ "mcpServers": { "atlas-market": { "command": "node", "args": ["/path/to/atlas-market-mcp/dist/index.js"] } } }
-```
+## Tools
+
+<p align="center">
+  <img src="assets/tools.png" alt="Seven read-only tools: get_funding, get_open_interest, get_orderbook, get_recent_liquidations, get_ticker, compare_funding, get_basis" width="100%">
+</p>
+
+| Tool | Input | Returns |
+| --- | --- | --- |
+| `get_funding` | `symbols[]`, `exchanges?` | Funding rate per interval, interval hours, annualized %, next funding time, mark price. Hyperliquid also returns `predictedFundingRate`. |
+| `get_open_interest` | `symbols[]`, `exchanges?` | Open interest in base units and USD. |
+| `get_orderbook` | `symbol`, `exchange`, `depth=10` | Top N bids/asks, best bid/ask, mid, spread (absolute and bps), bid/ask depth and depth imbalance. |
+| `get_recent_liquidations` | `symbol?`, `exchange?`, `window_seconds=10` | Liquidations **observed live** on Binance and Bybit public WebSocket feeds during a short window (1-30 s): one row per event plus count and notional by side, per exchange and overall. Not historical. Hyperliquid returns `not_supported`. |
+| `get_ticker` | `symbols[]`, `exchanges?` | Price, 24h change %, 24h volume (base and USD). |
+| `compare_funding` | `symbols[]`, `annualize=true`, `exchanges?` | Symbols ranked by cross-exchange funding spread (highest minus lowest), with per-exchange rates. |
+| `get_basis` | `symbols[]`, `exchanges?` | Mark vs index price: basis in absolute terms, bps and %. |
+
+Parameter notes:
+
+- `symbols` takes 1-20 symbols; `exchanges` is any of `binance`, `bybit`, `hyperliquid` and defaults to all three.
+- `depth` is 1-50 levels per side (default 10). Hyperliquid returns at most 20.
+- `window_seconds` is 1-30 (default 10). Omit `symbol` to watch the whole market.
+- `annualize` (default `true`) ranks by annualized %; `false` ranks by the 8h-equivalent %.
+- Unknown argument keys are rejected. Every tool returns JSON as text.
+
+### Support matrix
+
+| Capability | Binance USDS-M | Bybit linear | Hyperliquid |
+| --- | --- | --- | --- |
+| Funding rate + next funding time | Yes | Yes | Yes (hourly) |
+| Open interest | Yes | Yes | Yes |
+| Order book | Yes | Yes | Yes (max 20 levels per side) |
+| Ticker | Yes | Yes | Yes (`lastPrice` is the book mid) |
+| Basis (mark vs index) | Yes | Yes | Yes (index = oracle price) |
+| **Liquidations (live window)** | **Yes** (WebSocket) | **Yes** (WebSocket) | **No** (no public feed) |
+
+## Sample output
+
+Real output from the built server, captured live on **2026-12-15 at 19:14 UTC** (about 30 seconds end to end). Nothing is mocked or edited; the numbers will differ every time you run it.
+
+<p align="center">
+  <img src="assets/sample-funding.png" alt="compare_funding for BTC, ETH, SOL and HYPE, annualized percent, with spread, highest and lowest exchange" width="49%">
+  <img src="assets/sample-open-interest.png" alt="get_open_interest for BTC on Binance, Bybit and Hyperliquid" width="49%">
+</p>
+<p align="center">
+  <img src="assets/sample-orderbook.png" alt="get_orderbook for BTC on Binance: top five levels, spread, depth and imbalance" width="49%">
+  <img src="assets/sample-liquidations.png" alt="get_recent_liquidations over a 30 second window: four events, Hyperliquid not supported" width="49%">
+</p>
+
+Data conventions: `fundingRate` is a fraction per funding interval (0.0001 = 0.01%) and is the rate currently expected at the next settlement. `annualizedPct` is simple annualization (rate x settlements per year, no compounding). Positive funding means longs pay shorts. `depthImbalance` is (bid depth - ask depth) / (bid depth + ask depth), so positive means bid heavy. The liquidation sample above was a quiet 30 seconds, which is why it shows only four small events.
 
 ## Example prompts
 
@@ -88,49 +151,15 @@ args = ["/path/to/atlas-market-mcp/dist/index.js"]
 - "Show me the top 20 levels of the ETH book on Hyperliquid. Is it bid or ask heavy?"
 - "Which of these perps trades at the biggest premium to index: BTC, ETH, DOGE, kPEPE?"
 
-## Tools
+## Liquidations
 
-| Tool | Input | Returns |
-| --- | --- | --- |
-| `get_funding` | `symbols[]`, `exchanges?` | Funding rate per interval, interval hours, annualized %, next funding time, mark price. Hyperliquid also returns `predictedFundingRate`. |
-| `get_open_interest` | `symbols[]`, `exchanges?` | Open interest in base units and USD. |
-| `get_orderbook` | `symbol`, `exchange`, `depth=10` | Top N bids/asks, best bid/ask, mid, spread (absolute and bps), bid/ask depth and depth imbalance. |
-| `get_recent_liquidations` | `symbol?`, `exchange?`, `window_seconds=10` | Liquidations **observed live** on Binance and Bybit public WebSocket feeds during a short window (1-30 s): one row per event plus count and notional by side, per exchange and overall. Not historical. Hyperliquid returns `not_supported` (see below). Never fabricated data. |
-| `get_ticker` | `symbols[]`, `exchanges?` | Price, 24h change %, 24h volume (base and USD). |
-| `compare_funding` | `symbols[]`, `annualize=true`, `exchanges?` | Symbols ranked by cross-exchange funding spread (highest minus lowest), with per-exchange rates. |
-| `get_basis` | `symbols[]`, `exchanges?` | Mark vs index price: basis in absolute terms, bps and %. |
-
-`exchanges` defaults to all three: `binance`, `bybit`, `hyperliquid`. Every tool returns JSON as text.
-
-## Support matrix
-
-| Capability | Binance USDS-M | Bybit linear | Hyperliquid |
-| --- | --- | --- | --- |
-| Funding rate + next funding time | Yes | Yes | Yes (hourly) |
-| Predicted funding | The published rate is already the live estimate for the next settlement | Same as Binance | Yes, separate `predictedFundingRate` |
-| Open interest | Yes | Yes | Yes |
-| Order book | Yes | Yes | Yes (max 20 levels per side) |
-| Ticker | Yes | Yes | Yes (`lastPrice` is the book mid) |
-| Basis (mark vs index) | Yes | Yes | Yes (index = oracle price) |
-| **Liquidations (live window)** | **Yes** (WebSocket; max one per symbol per second) | **Yes** (WebSocket; whole-market view covers the 500 most-traded USDT perps) | **No** (no public feed) |
-
-### Liquidations
-
-No exchange here publishes liquidations over keyless public REST, so `get_recent_liquidations` watches the **public WebSocket feeds** instead. Each call opens a read-only socket per exchange, listens for `window_seconds` (default 10, 1-30), closes the sockets and returns what it saw. The call therefore takes the window plus one to three seconds of setup (symbol lookup and connecting), so allow for that in client timeouts.
-
-What this is and is not:
-
-- **A live window, not history.** You get the liquidations that happened while the tool was listening. Anything before the window opened is not included, and there is no backfill. Every result states its exact span (`window.from` / `window.to`).
-- **A quiet market can return an empty window.** Zero events with `ok: true` means the feed was healthy and nothing was liquidated in those seconds. Use a longer window or omit `symbol` to watch the whole market.
-- **No background connection.** The server keeps no socket open between calls and no rolling buffer; this was chosen over a background feed so that an idle server holds no connections and always exits cleanly. A later call starts a fresh window.
-
-Per exchange:
+No exchange here publishes liquidations over keyless public REST, so `get_recent_liquidations` watches the **public WebSocket feeds** instead. Each call opens a read-only socket per exchange, listens for `window_seconds` (default 10, 1-30), closes the sockets and returns what it saw. The call takes the window plus one to three seconds of setup, so allow for that in client timeouts.
 
 | Exchange | Feed | Notes |
 | --- | --- | --- |
-| **Binance USDS-M** | `wss://fstream.binance.com/market/ws/<symbol>@forceOrder`, or `!forceOrder@arr` for the whole market | **Snapshot limitation:** Binance pushes at most one liquidation per symbol per 1000 ms (the largest in that interval), so smaller liquidations in a burst are missing and totals are a lower bound. `price` is the average fill price, `qty` the order quantity. The whole-market stream also carries USDC-margined contracts (`ETHUSDC`), which share `symbol: "ETH"` with `ETHUSDT`; use `exchangeSymbol` to tell them apart. |
-| **Bybit linear** | `wss://stream.bybit.com/v5/public/linear`, topic `allLiquidation.<symbol>` | Pushes every liquidation (500 ms batches). There is **no all-market topic**: without a `symbol`, the tool subscribes to the 500 most-traded USDT perps by 24h turnover (smaller markets are not covered; if that list cannot be fetched it falls back to BTC, ETH and SOL and says so). `price` is the bankruptcy price of the liquidated position. |
-| **Hyperliquid** | none | **Not supported.** The public WebSocket has no liquidation subscription (it rejects one as an invalid request), the public `trades` feed carries no liquidation flag, and liquidations only appear in per-address streams (`userEvents`, `userFills`), which this server does not use. The tool returns `not_supported` for Hyperliquid rather than inferring anything. |
+| **Binance USDS-M** | `wss://fstream.binance.com/market/ws` (`<symbol>@forceOrder`, or `!forceOrder@arr` for the whole market) | Binance pushes at most one liquidation per symbol per second (the largest in that interval), so totals are a lower bound. The whole-market stream also carries USDC-margined contracts; use `exchangeSymbol` to tell them apart. |
+| **Bybit linear** | `wss://stream.bybit.com/v5/public/linear` (`allLiquidation.<symbol>`) | Pushes every liquidation. There is no all-market topic: without a `symbol` the tool subscribes to the 500 most-traded USDT perps by 24h turnover. |
+| **Hyperliquid** | none | Not supported. There is no public all-market liquidation feed. |
 
 Each event is normalised to:
 
@@ -139,67 +168,35 @@ Each event is normalised to:
   "price": 45210.5, "qty": 0.25, "notional_usd": 11302.63, "time": "2026-12-15T15:53:21.138Z", "time_ms": 1797350001138 }
 ```
 
-`side` says whose position was closed out: `long_liquidated` or `short_liquidated`. On Binance the feed gives the side of the liquidation *order* (`SELL` closes a long, so a long was liquidated). On Bybit the feed gives the *position* side (per Bybit's docs, `Buy` means a long position was liquidated). Both are mapped to the same two values.
+`side` says whose position was closed out: `long_liquidated` or `short_liquidated`.
 
-The result also carries `summary.overall` and `summary.byExchange` (count and `notional_usd` in total and by side), per-exchange `stats` (messages received, malformed messages skipped, reconnects) and `notes`. Every `notional_usd` is rounded to cents per event and the totals are the exact sum of those rounded values, so the summary always adds up to the rows. If more than 200 events are seen on one exchange, the 200 largest are listed and the summary still covers all of them. A dropped connection is re-established once within the window; if that fails the row is marked `status: "partial"` with the events collected so far and the error. Exchanges fail independently: a geo-blocked Binance still leaves the Bybit rows intact.
+## Limits
 
-## Symbols
+<p align="center">
+  <img src="assets/limits.png" alt="Honest limits: Hyperliquid liquidations unsupported, liquidations are a live 1-30 second window with no history buffer, public rate limits apply" width="100%">
+</p>
 
-Any common spelling is accepted and mapped per exchange:
+- **Hyperliquid liquidations are unsupported.** Its public API has no all-market liquidation feed, so the tool returns `not_supported` for it rather than inferring anything.
+- **Liquidations are a live window, not history.** You get what happened while the tool was listening (1-30 s, default 10 s). There is no backfill and no rolling buffer, and a quiet market can return an empty window.
+- **Public rate limits apply.** The server uses an 8 s timeout per request, a 3 s response cache, and at most 4 concurrent requests per exchange. Heavy polling can still hit an exchange's public limits (`rate_limited`).
+- **Region blocks.** Binance blocks US IPs (HTTP 451) and Bybit blocks several regions (403); both surface as `geo_blocked`.
 
-| Input | Binance / Bybit | Hyperliquid |
-| --- | --- | --- |
-| `BTC`, `btc`, `BTCUSDT`, `BTC-USDT`, `BTC/USDT`, `BTC_USDT`, `BTC/USDT:USDT`, `BTC-PERP` | `BTCUSDT` | `BTC` |
-| `kPEPE`, `1000PEPE`, `1000PEPEUSDT` | `1000PEPEUSDT` | `kPEPE` |
-| `PEPE` | `1000PEPEUSDT` (automatic fallback) | `kPEPE` (automatic fallback) |
-| `SHIB`, `kSHIB`, `1000SHIB` | Binance `1000SHIBUSDT`, Bybit `SHIB1000USDT` | `kSHIB` |
+### Errors
 
-Notes:
-
-- Binance and Bybit are always queried on the **USDT-margined** perp, whatever quote you type.
-- Hyperliquid lists some low-priced coins in units of 1000 with a `k` prefix (`kPEPE`, `kSHIB`, `kBONK`, ...) where Binance and Bybit use a `1000` prefix. Both are the same contract size, so prices are comparable. When a plain name such as `PEPE` is resolved to a 1000x contract, the result carries a `note` saying so, and `exchangeSymbol` always shows the symbol that was actually queried.
-- Bybit names some 1000x contracts with a suffix instead (`SHIB1000USDT`); the fallback tries `<BASE>USDT`, `1000<BASE>USDT`, then `<BASE>1000USDT`.
-- The `k` prefix is case-sensitive (`kPEPE`, not `KPEPE` or `kpepe`), because coins such as `KAS` legitimately start with K. `KPEPE` is reported as `unknown_symbol` on every exchange rather than silently mapped to a 1000x contract.
-- Un-separated `...USD` (for example `BTCUSD`) is not stripped, to avoid mangling tickers that end in USD. Use `BTC`, `BTCUSDT` or `BTC-USD`.
-- Only Hyperliquid's main perp universe is covered (no spot, no builder-deployed markets).
-
-Input limits: symbols are 1-24 characters of letters and digits with an optional quote suffix, at most 20 symbols per call, order-book depth 1-50, liquidation window 1-30 whole seconds.
-
-## Errors and partial results
-
-Multi-exchange tools return one row per symbol and exchange. A failing exchange only affects its own rows:
-
-```json
-{
-  "summary": { "ok": 2, "failed": 1 },
-  "results": [
-    { "symbol": "BTC", "exchange": "binance", "ok": false,
-      "error": { "type": "geo_blocked", "status": 451, "exchange": "binance", "message": "..." } },
-    { "symbol": "BTC", "exchange": "bybit", "ok": true, "fundingRate": 0.0001, "...": "..." },
-    { "symbol": "BTC", "exchange": "hyperliquid", "ok": true, "fundingRate": 0.0000125, "...": "..." }
-  ]
-}
-```
-
-The MCP result is flagged `isError` only when nothing succeeded (or the input was invalid). Every error, including argument validation and unknown tool names, comes back as a tool result containing `{"error": {"type": "...", "message": "..."}}`, never as a protocol-level failure. Unknown argument keys are rejected.
+Every error, including argument validation and unknown tool names, comes back as a tool result containing `{"error": {"type": "...", "message": "..."}}`.
 
 | Error type | Meaning |
 | --- | --- |
 | `invalid_input` | Arguments failed validation. |
 | `unknown_symbol` | The exchange does not list that perp. |
-| `geo_blocked` | HTTP 451 or 403, on a REST request or on the WebSocket upgrade. Binance blocks US IPs (451); Bybit blocks several regions (403). Note that Bybit also answers 403 for an IP-level rate-limit ban, which cannot be told apart from a geo-block. |
+| `geo_blocked` | HTTP 451 or 403, on a REST request or on the WebSocket upgrade. |
 | `rate_limited` | HTTP 429 or 418, or an exchange rate-limit code. |
 | `timeout` | No response within the timeout (default 8 s), or a WebSocket that did not connect within 5 s. |
 | `network_error` | DNS, TLS or connection failure, or a WebSocket that dropped and could not be re-established. |
 | `upstream_error` | Any other exchange error or unexpected payload. |
 | `not_supported` | The exchange has no public feed for this (liquidations on Hyperliquid). |
 
-## Behaviour and configuration
-
-- 8 s timeout per request, a 3 s response cache with in-flight de-duplication, and at most 4 concurrent requests per exchange.
-- Slow-changing metadata (Binance funding intervals, Hyperliquid universe) is cached for a few minutes.
-- Liquidation windows use the [`ws`](https://github.com/websockets/ws) package (the only dependency besides the MCP SDK and zod). It was preferred over Node's built-in `WebSocket` because it runs on Node 20 and reports the HTTP status of a refused connection, which is how a geo-block (451) is told apart from a network failure. Sockets are opened per call, closed when the window ends and torn down on shutdown.
-- Nothing is ever written to stdout except the MCP protocol. Diagnostics go to stderr.
+### Configuration
 
 Optional environment variables:
 
@@ -209,18 +206,20 @@ Optional environment variables:
 | `ATLAS_MARKET_CACHE_TTL_MS` | `3000` | Response cache TTL (`0` disables). |
 | `ATLAS_MARKET_CONCURRENCY` | `4` | Max concurrent requests per exchange. |
 
-Data conventions: `fundingRate` is a fraction per funding interval (0.0001 = 0.01%) and is the rate currently expected at the next settlement. `annualizedPct` is simple annualization (rate x settlements per year, no compounding). Positive funding means longs pay shorts.
-
 ## Development
 
 ```bash
 npm install
-npm run build   # compile TypeScript to dist/
-npm test        # unit tests with mocked HTTP and a mocked WebSocket
-npm run smoke   # live check of every tool against the real public endpoints and feeds
+npm run build
+npm test
+npm run smoke
 ```
 
-Endpoints used: `fapi.binance.com` (`/fapi/v1/premiumIndex`, `/fundingInfo`, `/openInterest`, `/depth`, `/ticker/24hr`), `api.bybit.com` (`/v5/market/tickers`, `/orderbook`, `/instruments-info`), `api.hyperliquid.xyz/info` (`metaAndAssetCtxs`, `meta`, `predictedFundings`, `l2Book`). WebSocket feeds (liquidations only): `wss://fstream.binance.com/market/ws` (`<symbol>@forceOrder`, `!forceOrder@arr`), `wss://stream.bybit.com/v5/public/linear` (`allLiquidation.<symbol>`).
+- `npm run build` compiles TypeScript to `dist/`.
+- `npm test` runs the unit tests with mocked HTTP and a mocked WebSocket: **432 tests across 13 files, all passing** (see TEST_REPORT.md).
+- `npm run smoke` is a live check of every tool against the real public endpoints and feeds.
+
+Endpoints used: `fapi.binance.com` (`/fapi/v1/premiumIndex`, `/fundingInfo`, `/openInterest`, `/depth`, `/ticker/24hr`), `api.bybit.com` (`/v5/market/tickers`, `/orderbook`, `/instruments-info`), `api.hyperliquid.xyz/info` (`metaAndAssetCtxs`, `meta`, `predictedFundings`, `l2Book`). WebSocket feeds (liquidations only): `wss://fstream.binance.com/market/ws` and `wss://stream.bybit.com/v5/public/linear`.
 
 ## License
 
