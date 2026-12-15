@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { toCsv, type CsvRow } from "./csv.js";
 import { MarketError, toMarketError, type ErrorPayload } from "./errors.js";
 import { adapters } from "./exchanges/index.js";
 import type { ExchangeAdapter, Level } from "./exchanges/types.js";
@@ -40,6 +41,11 @@ const symbolsSchema = z
 
 const exchangeSchema = z.enum(EXCHANGES);
 
+const formatSchema = z
+  .enum(["json", "csv"])
+  .default("json")
+  .describe('Output format: "json" (default) or "csv" for tabular export');
+
 const exchangesSchema = z
   .array(exchangeSchema)
   .min(1)
@@ -48,9 +54,9 @@ const exchangesSchema = z
   .describe("Exchanges to query (default: all of binance, bybit, hyperliquid)");
 
 const shapes = {
-  get_funding: { symbols: symbolsSchema, exchanges: exchangesSchema },
-  get_open_interest: { symbols: symbolsSchema, exchanges: exchangesSchema },
-  get_ticker: { symbols: symbolsSchema, exchanges: exchangesSchema },
+  get_funding: { symbols: symbolsSchema, exchanges: exchangesSchema, format: formatSchema },
+  get_open_interest: { symbols: symbolsSchema, exchanges: exchangesSchema, format: formatSchema },
+  get_ticker: { symbols: symbolsSchema, exchanges: exchangesSchema, format: formatSchema },
   get_basis: { symbols: symbolsSchema, exchanges: exchangesSchema },
   get_orderbook: {
     symbol: symbolSchema,
@@ -81,6 +87,7 @@ const shapes = {
       .describe(
         `Seconds to listen to the live feeds before answering, ${MIN_WINDOW_SECONDS}-${MAX_WINDOW_SECONDS} (default ${DEFAULT_WINDOW_SECONDS}). The call takes about this long`,
       ),
+    format: formatSchema,
   },
   compare_funding: {
     symbols: symbolsSchema,
@@ -89,6 +96,7 @@ const shapes = {
       .default(true)
       .describe("Rank by annualized % (default true); false ranks by 8h-equivalent %"),
     exchanges: exchangesSchema,
+    format: formatSchema,
   },
 } as const;
 
@@ -166,8 +174,30 @@ async function fanOut<T extends object>(
   return Promise.all(jobs);
 }
 
-function envelope<T>(rows: Row<T>[]): ToolResult {
+function csvResult(text: string, isError = false): ToolResult {
+  const result: ToolResult = { content: [{ type: "text", text }] };
+  if (isError) result.isError = true;
+  return result;
+}
+
+function flatRow(row: Record<string, unknown>): CsvRow {
+  const out: CsvRow = {};
+  for (const [key, value] of Object.entries(row)) {
+    if (key === "error" && value && typeof value === "object") {
+      const e = value as ErrorPayload;
+      out.error = `${e.type}: ${e.message}`;
+    } else if (value === null || ["string", "number", "boolean"].includes(typeof value)) {
+      out[key] = value as CsvRow[string];
+    }
+  }
+  return out;
+}
+
+function envelope<T>(rows: Row<T>[], format: "json" | "csv" = "json", columns: readonly string[] = []): ToolResult {
   const okCount = rows.filter((r) => r.ok).length;
+  if (format === "csv") {
+    return csvResult(toCsv(columns, rows.map((r) => flatRow(r as Record<string, unknown>))), okCount === 0);
+  }
   return ok(
     {
       asOf: new Date().toISOString(),
@@ -203,7 +233,7 @@ async function fundingRows(bases: string[], exchanges: Exchange[]) {
 }
 
 async function getFunding(args: Args<"get_funding">): Promise<ToolResult> {
-  return envelope(await fundingRows(uniqueBases(args.symbols), pickExchanges(args.exchanges)));
+  return envelope(await fundingRows(uniqueBases(args.symbols), pickExchanges(args.exchanges)), args.format, ["symbol","exchange","ok","exchangeSymbol","fundingRate","fundingRatePct","fundingIntervalHours","annualizedPct","nextFundingTime","nextFundingTimeIso","predictedFundingRate","markPrice","note","error"]);
 }
 
 async function getOpenInterest(args: Args<"get_open_interest">): Promise<ToolResult> {
@@ -217,7 +247,7 @@ async function getOpenInterest(args: Args<"get_open_interest">): Promise<ToolRes
       ...(o.note ? { note: o.note } : {}),
     };
   });
-  return envelope(rows);
+  return envelope(rows, args.format, ["symbol","exchange","ok","exchangeSymbol","openInterest","openInterestUsd","price","note","error"]);
 }
 
 async function getTicker(args: Args<"get_ticker">): Promise<ToolResult> {
@@ -233,7 +263,7 @@ async function getTicker(args: Args<"get_ticker">): Promise<ToolResult> {
       ...(t.note ? { note: t.note } : {}),
     };
   });
-  return envelope(rows);
+  return envelope(rows, args.format, ["symbol","exchange","ok","exchangeSymbol","lastPrice","markPrice","change24hPct","volume24hBase","volume24hUsd","note","error"]);
 }
 
 async function getBasis(args: Args<"get_basis">): Promise<ToolResult> {
@@ -320,6 +350,25 @@ async function getRecentLiquidations(args: Args<"get_recent_liquidations">): Pro
     exchanges: args.exchange ? [args.exchange] : [...EXCHANGES],
     windowSeconds: args.window_seconds,
   });
+  if (args.format === "csv") {
+    const payload = report.payload as {
+      window: { description: string };
+      summary: { overall: { count: number; notional_usd: number } };
+      results: Array<Record<string, any>>;
+    };
+    const rows: CsvRow[] = [];
+    for (const r of payload.results) {
+      if (!r.ok) {
+        rows.push({ exchange: r.exchange, ok: false, error: `${r.error.type}: ${r.error.message}` });
+        continue;
+      }
+      if (r.events.length === 0) rows.push({ exchange: r.exchange, ok: true, note: (r.notes ?? []).join("; ") });
+      for (const e of r.events) rows.push({ exchange: r.exchange, ok: true, ...e });
+      if (r.error) rows.push({ exchange: r.exchange, ok: false, error: `${r.error.type}: ${r.error.message}` });
+    }
+    const header = `# window: ${payload.window.description}\n# totals: count=${payload.summary.overall.count} notional_usd=${payload.summary.overall.notional_usd} (sum of listed rows when not truncated; see JSON for per-exchange summary)`;
+    return csvResult(`${header}\n${toCsv(["exchange","ok","symbol","exchangeSymbol","side","price","qty","notional_usd","time","time_ms","note","error"], rows)}`, report.isError);
+  }
   return ok(report.payload, report.isError);
 }
 
@@ -366,6 +415,14 @@ async function compareFunding(args: Args<"compare_funding">): Promise<ToolResult
   comparisons.sort((a, b) => (b.spread?.value ?? -Infinity) - (a.spread?.value ?? -Infinity));
 
   const anyOk = comparisons.some((c) => c.rates.length > 0);
+  if (args.format === "csv") {
+    const rows: CsvRow[] = [];
+    for (const c of comparisons) {
+      for (const r of c.rates) rows.push({ symbol: c.symbol, ok: true, spread: c.spread?.value ?? null, metric, ...r });
+      for (const e of c.errors ?? []) rows.push({ symbol: c.symbol, ok: false, exchange: e.exchange, metric, error: `${e.error.type}: ${e.error.message}` });
+    }
+    return csvResult(toCsv(["symbol","ok","exchange","exchangeSymbol","fundingRate","fundingIntervalHours","rate8hPct","annualizedPct","nextFundingTimeIso","spread","metric","error"], rows), !anyOk);
+  }
   return ok(
     {
       asOf: new Date().toISOString(),

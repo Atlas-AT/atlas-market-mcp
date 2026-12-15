@@ -162,7 +162,7 @@ describe("MCP server over in-memory transport", () => {
       expect(s.properties.exchanges).toMatchObject({ type: "array", minItems: 1, maxItems: 3, items: { type: "string", enum: ["binance", "bybit", "hyperliquid"] } });
       expect(s).not.toHaveProperty("$schema");
     }
-    expect(Object.keys(byName.get_funding.properties).sort()).toEqual(["exchanges", "symbols"]);
+    expect(Object.keys(byName.get_funding.properties).sort()).toEqual(["exchanges", "format", "symbols"]);
     expect(byName.compare_funding.properties.annualize).toMatchObject({ type: "boolean", default: true });
     expect(byName.compare_funding.required).not.toContain("annualize");
     const ob = byName.get_orderbook;
@@ -173,7 +173,7 @@ describe("MCP server over in-memory transport", () => {
     const liq = byName.get_recent_liquidations;
     expect(liq.additionalProperties).toBe(false);
     expect(liq.required ?? []).toEqual([]);
-    expect(Object.keys(liq.properties).sort()).toEqual(["exchange", "symbol", "window_seconds"]);
+    expect(Object.keys(liq.properties).sort()).toEqual(["exchange", "format", "symbol", "window_seconds"]);
     expect(liq.properties.window_seconds).toMatchObject({ type: "integer", minimum: 1, maximum: 30, default: 10 });
     expect(liq.properties.exchange.enum).toEqual(["binance", "bybit", "hyperliquid"]);
   });

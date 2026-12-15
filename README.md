@@ -110,12 +110,12 @@ args = ["/path/to/atlas-market-mcp/dist/index.js"]
 
 | Tool | Input | Returns |
 | --- | --- | --- |
-| `get_funding` | `symbols[]`, `exchanges?` | Funding rate per interval, interval hours, annualized %, next funding time, mark price. Hyperliquid also returns `predictedFundingRate`. |
-| `get_open_interest` | `symbols[]`, `exchanges?` | Open interest in base units and USD. |
+| `get_funding` | `symbols[]`, `exchanges?`, `format=json|csv` | Funding rate per interval, interval hours, annualized %, next funding time, mark price. Hyperliquid also returns `predictedFundingRate`. |
+| `get_open_interest` | `symbols[]`, `exchanges?`, `format=json|csv` | Open interest in base units and USD. |
 | `get_orderbook` | `symbol`, `exchange`, `depth=10` | Top N bids/asks, best bid/ask, mid, spread (absolute and bps), bid/ask depth and depth imbalance. |
-| `get_recent_liquidations` | `symbol?`, `exchange?`, `window_seconds=10` | Liquidations **observed live** on Binance and Bybit public WebSocket feeds during a short window (1-30 s): one row per event plus count and notional by side, per exchange and overall. Not historical. Hyperliquid returns `not_supported`. |
-| `get_ticker` | `symbols[]`, `exchanges?` | Price, 24h change %, 24h volume (base and USD). |
-| `compare_funding` | `symbols[]`, `annualize=true`, `exchanges?` | Symbols ranked by cross-exchange funding spread (highest minus lowest), with per-exchange rates. |
+| `get_recent_liquidations` | `symbol?`, `exchange?`, `window_seconds=10`, `format=json|csv` | Liquidations **observed live** on Binance and Bybit public WebSocket feeds during a short window (1-30 s): one row per event plus count and notional by side, per exchange and overall. Not historical. Hyperliquid returns `not_supported`. |
+| `get_ticker` | `symbols[]`, `exchanges?`, `format=json|csv` | Price, 24h change %, 24h volume (base and USD). |
+| `compare_funding` | `symbols[]`, `annualize=true`, `exchanges?`, `format=json|csv` | Symbols ranked by cross-exchange funding spread (highest minus lowest), with per-exchange rates. |
 | `get_basis` | `symbols[]`, `exchanges?` | Mark vs index price: basis in absolute terms, bps and %. |
 
 Parameter notes:
@@ -237,3 +237,8 @@ Endpoints used: `fapi.binance.com` (`/fapi/v1/premiumIndex`, `/fundingInfo`, `/o
 MIT. Copyright (c) 2026 Trader Atlas. See [LICENSE](LICENSE).
 
 Maintained by [Atlas-AT](https://github.com/Atlas-AT).
+
+
+### CSV export
+
+`get_funding`, `get_open_interest`, `get_ticker`, `compare_funding` and `get_recent_liquidations` accept `format: "csv"` (default `"json"`, unchanged). CSV has a stable header row, proper quoting/escaping, and per-exchange failures appear as rows with an `error` column instead of being dropped. Liquidation CSV keeps one row per event, with window/totals notes as `#` comment lines above the header.
