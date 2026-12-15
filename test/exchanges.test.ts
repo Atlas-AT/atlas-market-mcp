@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installFetch, makeMarket, resetState, routeMarket, row, run, type Market } from "./helpers.js";
+import { setWsFactory } from "../src/ws.js";
+import { guardRealSockets } from "./wsfake.js";
 
 let m: Market;
 beforeEach(() => {
@@ -380,37 +382,48 @@ describe("hyperliquid mapping", () => {
 
 // ---------------------------------------------------------------------------
 describe("get_recent_liquidations", () => {
-  it("every exchange returns not_supported, isError, no network, no data", async () => {
+  // Round 3: Binance/Bybit are now live WebSocket feeds (covered in liq-*.test.ts with a fake
+  // transport); only Hyperliquid stays not_supported. These tests must never open a real socket.
+  afterEach(() => setWsFactory());
+
+  it("hyperliquid returns not_supported, isError, no network, no data", async () => {
+    const { attempts } = guardRealSockets();
     const { fn } = installFetch(routeMarket(m));
-    const { data, isError } = await run("get_recent_liquidations", { symbol: "BTC" });
+    const { data, isError } = await run("get_recent_liquidations", { symbol: "BTC", exchange: "hyperliquid" });
     expect(isError).toBe(true);
     expect(fn).not.toHaveBeenCalled();
+    expect(attempts).toEqual([]);
     expect(data.symbol).toBe("BTC");
-    expect(data.supportedExchanges).toEqual([]);
-    expect(data.summary).toEqual({ ok: 0, failed: 3 });
-    expect(data.results).toHaveLength(3);
-    for (const ex of ["binance", "bybit", "hyperliquid"]) {
-      const r = data.results.find((x: any) => x.exchange === ex);
-      expect(r.ok).toBe(false);
-      expect(r.supported).toBe(false);
-      expect(r.error.type).toBe("not_supported");
-      expect(r.error.exchange).toBe(ex);
-      expect(r.error.message).toContain(`not supported by ${ex} public REST`);
-      // Nothing that looks like data.
-      for (const k of ["liquidations", "price", "size", "side", "qty", "data"]) expect(r).not.toHaveProperty(k);
-    }
+    expect(data.supportedExchanges).toEqual(["binance", "bybit"]);
+    expect(data.summary.exchanges).toEqual({ ok: 0, failed: 0, notSupported: 1 });
+    expect(data.results).toHaveLength(1);
+    const r = data.results[0];
+    expect(r.ok).toBe(false);
+    expect(r.supported).toBe(false);
+    expect(r.error.type).toBe("not_supported");
+    expect(r.error.exchange).toBe("hyperliquid");
+    expect(r.error.message).toContain("not supported on hyperliquid");
+    // Nothing that looks like data.
+    for (const k of ["liquidations", "price", "size", "side", "qty", "data", "events", "summary"]) expect(r).not.toHaveProperty(k);
   });
 
-  it("no args, and single exchange", async () => {
-    const { fn } = installFetch(routeMarket(m));
+  it("no args covers all three exchanges; binance and bybit try a socket, hyperliquid does not", async () => {
+    const { attempts } = guardRealSockets(); // factory throws -> typed network_error rows, no real I/O
+    installFetch((c, i) =>
+      c.host === "api.bybit.com" && c.path === "/v5/market/tickers" && !c.params.get("symbol")
+        ? new Response("x", { status: 502 })
+        : routeMarket(m)(c, i),
+    );
     const all = await run("get_recent_liquidations", {});
     expect(all.isError).toBe(true);
     expect(all.data.symbol).toBeNull();
-    expect(all.data.results).toHaveLength(3);
-    const one = await run("get_recent_liquidations", { exchange: "bybit" });
-    expect(one.data.results).toHaveLength(1);
-    expect(one.data.results[0].error.message).toContain("not supported by bybit public REST");
-    expect(fn).not.toHaveBeenCalled();
+    expect(all.data.results.map((r: any) => [r.exchange, r.supported, r.error.type])).toEqual([
+      ["binance", true, "network_error"],
+      ["bybit", true, "network_error"],
+      ["hyperliquid", false, "not_supported"],
+    ]);
+    expect(attempts.filter((u) => u.includes("binance"))).toHaveLength(2); // one retry each
+    expect(attempts.filter((u) => u.includes("bybit"))).toHaveLength(2);
   });
 
   it("invalid symbol is still validated", async () => {

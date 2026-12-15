@@ -148,6 +148,98 @@ Open nits from round 2 (not fixed, no failing tests):
 - The advertised JSON Schema applies the symbol pattern before trimming, whereas the server trims first, so `" BTC "` is accepted by the server but violates the advertised schema.
 - `makeSymbolResolver` would throw `undefined` for an empty candidate list (unreachable: every candidate function returns at least one symbol).
 
+## Round 3: keyless liquidations over public WebSockets (0.2.0)
+
+Date: 2026-12-15. The sections above describe rounds 1 and 2 (0.1.0); where they say liquidations are `not_supported` everywhere, this section supersedes them.
+
+### Models
+
+- **Lead / implementation and docs:** Claude Fable 5.2 (`claude-fable-5-2`).
+- **Tester (all test writing and all test runs):** Opus 5.5 (`claude-opus-5-5`), self-reported. The lead wrote and ran no tests. A first tester run was cut off by the CLI before it reported; its partial test files were finished and verified by the following tester runs.
+
+### Unit tests (`npm test`, mocked `fetch` and mocked WebSocket, fake timers, no network)
+
+| Stage | Test files | Tests | Passed | Failed | Skipped |
+| --- | --- | --- | --- | --- | --- |
+| End of round 2 | 9 | 333 | 333 | 0 | 0 |
+| Round 3, first full run | 12 | 427 | 427 | 0 | 0 |
+| Round 3, after the fix below | 12 | 427 | **427** | **0** | 0 |
+
+```
+ Test Files  12 passed (12)
+      Tests  427 passed (427)
+   Duration  1.37s
+```
+
+94 new tests (`test/liq-parse.test.ts`, `test/liq-stream.test.ts`, `test/liq-tool.test.ts`, fake socket in `test/wsfake.ts`): Binance and Bybit parsing with real captured payloads, all four side mappings, price/qty/notional/time mapping, stream and topic selection, Bybit batching (500 symbols in 10 frames) and 20 s ping, exact window timing, socket cleanup (close at window end, terminate after the grace period, no timers or sockets left), shutdown abort, malformed and out-of-scope messages, reconnect and partial results, connect timeout, HTTP 451 / 403 / 429 on the upgrade, per-exchange partial results, subscription rejection, the Bybit whole-market list and its fallback, summary math, truncation at 200 events, empty windows, input validation and the MCP layer.
+
+Six round 1-2 tests were updated because the intended behaviour changed (liquidations are no longer `not_supported` on Binance and Bybit, the schema gained `window_seconds`, the version is 0.2.0). The other 327 pass untouched.
+
+### Live smoke (`npm run smoke`, real endpoints and real feeds)
+
+**Exit code 0, 79 rows, 69 ok, 0 unexpected, 54.4 s, no geo-blocks or rate limits.** All 66 earlier REST rows are unchanged and ok. The whole-market liquidation check needed 1 attempt.
+
+Whole market, 30 s window, all exchanges (`isError: false`):
+
+| Exchange | Stream | Listened | Events / notional | Longs liquidated | Shorts liquidated | Stats |
+| --- | --- | --- | --- | --- | --- | --- |
+| Binance | `!forceOrder@arr` | 30 s | 26 / $117,227 | 5 / $8,966.01 | 21 / $108,261 | 26 messages, 0 malformed, 0 reconnects |
+| Bybit | `allLiquidation.<symbol>` x 500 | 30 s | 4 / $5,497.14 | 1 / $1,649.38 | 3 / $3,847.77 | 15 messages, 0 malformed, 0 reconnects |
+| Hyperliquid | none | - | `not_supported` | - | - | no network call |
+
+Live rows, verbatim from the smoke output (8 of Binance's 26; all 4 of Bybit's):
+
+```
+binance  ARKUSDT   short_liquidated price=0.1400073 qty=47545 notional_usd=6656.65 time=2026-12-15T16:22:20.090Z
+binance  ETHUSDT   short_liquidated price=1391.77 qty=0.7 notional_usd=974.24 time=2026-12-15T16:22:20.105Z
+binance  ETHUSDC   short_liquidated price=1390.47 qty=0.054 notional_usd=75.09 time=2026-12-15T16:22:20.152Z
+binance  ETHUSDT   short_liquidated price=1392.15 qty=3.809 notional_usd=5302.7 time=2026-12-15T16:22:21.068Z
+binance  BTCUSDT   short_liquidated price=45144.5 qty=0.003 notional_usd=135.43 time=2026-12-15T16:22:22.171Z
+binance  ETHUSDT   short_liquidated price=1391.88 qty=57.282 notional_usd=79729.67 time=2026-12-15T16:22:22.197Z
+binance  ETHUSDC   short_liquidated price=1390.59 qty=0.01 notional_usd=13.91 time=2026-12-15T16:22:22.220Z
+binance  ARKUSDT   short_liquidated price=0.1400845 qty=21658 notional_usd=3033.95 time=2026-12-15T16:22:25.115Z
+bybit    ETHUSDT   short_liquidated price=1396.55 qty=0.13 notional_usd=181.55 time=2026-12-15T16:22:21.780Z
+bybit    ORDIUSDT  short_liquidated price=2.001 qty=1763.15 notional_usd=3528.06 time=2026-12-15T16:22:21.799Z
+bybit    BZUSDT    long_liquidated  price=81.25 qty=20.3 notional_usd=1649.38 time=2026-12-15T16:22:35.859Z
+bybit    HYPEUSDT  short_liquidated price=61.953 qty=2.23 notional_usd=138.16 time=2026-12-15T16:22:42.048Z
+```
+
+Bybit emitted only 4 liquidations in that window; the tester asked for 5 and reports the 4 honestly.
+
+- **BTC, 5 s window:** both feeds connected (`btcusdt@forceOrder`, `allLiquidation.BTCUSDT`) and returned `ok: true` with an empty window, which is the expected quiet-market outcome.
+- **Sanity checks on the live rows (all passed):** event prices within 3% of `get_ticker` on the same exchange (six rows checked, largest gap 1.47%), `notional_usd` equals price x qty, every event time inside the reported window, summaries match the listed events, side mapping matches each exchange's documented convention.
+- **Real stdio (`node dist/index.js`):** a 3 s liquidation call returned a valid result (Binance 5 events, Bybit 0) with only JSON-RPC on stdout. The process exited 0.03 s after stdin closed following a call, and 0.02 s after stdin closed in the middle of a 20 s window (flushing a `partial` result first).
+
+### Hyperliquid verdict: not supported
+
+There is no public liquidation feed, so the tool returns `not_supported` for Hyperliquid and never infers data. Evidence:
+
+- **Docs** (<https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions>): liquidations appear only in `userEvents`, `userFills` and `userNonFundingLedgerUpdates`, all of which require a user address. The public `WsTrade` type has no liquidation field. No info-endpoint request returns market-wide liquidations.
+- **Live probe of `wss://api.hyperliquid.xyz/ws`** (lead, 2026-12-15): subscribing to `{"type":"liquidations"}` or `{"type":"liquidation","coin":"BTC"}` is answered with `{"channel":"error","data":"Error parsing JSON into valid websocket request: ..."}`; public `trades` rows carry only `coin, side, px, sz, time, hash, tid, users`.
+
+### Other findings from research and probes
+
+- **Binance** moved liquidation streams to the `/market` route; the legacy `wss://fstream.binance.com/ws/...` URL still connects but pushed nothing in a live probe. Binance's docs now say the *largest* (not latest) liquidation per symbol per 1000 ms is pushed.
+- **Bybit**: the older `liquidation.<symbol>` topic is rejected (`handler not found`); `allLiquidation.<symbol>` works. There is no all-market topic, and subscribing all ~850 USDT perps exceeds the connection's args limit (socket closed with 1009), so the whole-market view uses the top 500 by turnover in batches of 50 (verified live).
+- Bybit's changelog has a 2026-12-10 entry, "primary-ws host stops "/v5/public/*" connection", with no detail. `wss://stream.bybit.com/v5/public/linear` is still the documented URL and worked in every run here; it is listed under open issues.
+
+### Bugs found by the tester in round 3 and how they were fixed
+
+| # | Severity | Finding | Resolution |
+| --- | --- | --- | --- |
+| R3-1 | High (test hygiene) | Four round 1-2 tests called `get_recent_liquidations` with no fake socket and so opened real WebSockets, timing out at 5 s each. | Fixed by the tester in the tests (explicit socket guards). No implementation change. |
+| R3-2 | Medium | When Bybit rejected the subscription itself, the row was `ok: true, status: "partial"` with an empty summary, so a Bybit-only call was not flagged `isError`. | Fixed in `src/liquidations/stream.ts` and `src/liquidations/index.ts`: a rejected subscription is now an `ok: false` row with the typed error (`unknown_symbol`). Test updated, suite re-run: 427 / 427. |
+| R3-3 | Low | A connection that drops with 250 ms or less left in the window is not retried and ends as `partial`. | Left as is (a reconnect could not complete in time). Covered by a test. |
+| R3-4 | Nit | Each event's `notional_usd` is rounded to cents while the summary rounds the exact total, so the two can differ by a few cents. | Left as is; the summary is the more accurate figure. |
+| R3-5 | Nit | Binance's whole-market stream includes USDC-margined contracts (`ETHUSDC`) that share `symbol: "ETH"` with `ETHUSDT`. | Documented in the README (`exchangeSymbol` distinguishes them). |
+| R3-6 | Nit | A call takes the window plus 1-3 s of setup (30 s window: 32.1 s). | Documented in the README. |
+
+### Not verified live
+
+- Geo-block (451 / 403), rate-limit and reconnect paths: mocks only; no block or drop occurred live.
+- The real `ws` adapter in `src/ws.ts` (mapping a refused upgrade to an HTTP status) has no unit test; it was exercised only by the successful live runs.
+- The Bybit subscription-rejection path (R3-2): mocked test only.
+
 ## How to reproduce
 
 ```bash

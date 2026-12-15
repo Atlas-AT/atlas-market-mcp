@@ -1,7 +1,7 @@
 {
   "name": "atlas-market-mcp",
-  "version": "0.1.0",
-  "description": "Keyless crypto perp market-data MCP server: funding, open interest, order books, tickers and basis from Binance USDS-M, Bybit linear and Hyperliquid. Public read-only data, no API keys.",
+  "version": "0.2.0",
+  "description": "Keyless crypto perp market-data MCP server: funding, open interest, order books, tickers, basis and live liquidations from Binance USDS-M, Bybit linear and Hyperliquid. Public read-only data, no API keys.",
   "license": "MIT",
   "author": "Trader Atlas",
   "homepage": "https://github.com/Atlas-AT/atlas-market-mcp#readme",
@@ -47,10 +47,12 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "ws": "^8.23.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
+    "@types/ws": "^8.18.2",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

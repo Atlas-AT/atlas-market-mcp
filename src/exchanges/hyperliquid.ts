@@ -109,7 +109,7 @@ export const hyperliquid: ExchangeAdapter = {
   liquidations: {
     supported: false,
     reason:
-      "Hyperliquid's public info API has no market-wide liquidation feed (liquidations only appear in per-address fills).",
+      "Hyperliquid has no public market-wide liquidation feed: its WebSocket API rejects any liquidation subscription type, the public trades feed carries no liquidation flag, and liquidations only appear in per-address streams (userEvents, userFills), which this server does not use.",
   },
 
   async getFunding(base): Promise<FundingData> {

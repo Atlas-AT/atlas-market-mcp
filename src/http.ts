@@ -103,7 +103,8 @@ function upstreamMessage(body: unknown): string | undefined {
   return undefined;
 }
 
-function statusError(exchange: string, status: number, body: unknown): MarketError {
+/** Map a non-2xx HTTP status (REST response or refused WebSocket upgrade) to a typed error. */
+export function statusError(exchange: string, status: number, body?: unknown): MarketError {
   const detail = upstreamMessage(body);
   const suffix = detail ? `: ${detail}` : "";
   if (status === 451) {

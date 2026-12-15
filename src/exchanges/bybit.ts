@@ -97,9 +97,9 @@ export const bybit: ExchangeAdapter = {
   name: NAME,
   maxDepth: MAX_DEPTH,
   liquidations: {
-    supported: false,
+    supported: true,
     reason:
-      "Bybit v5 has no public REST liquidation endpoint; liquidations are only published on the WebSocket topic allLiquidation.<symbol>.",
+      "Observed live on the public WebSocket topic allLiquidation.<symbol> (wss://stream.bybit.com/v5/public/linear). Bybit v5 has no public REST liquidation endpoint and no all-market topic.",
   },
 
   getFunding(base) {

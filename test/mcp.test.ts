@@ -6,6 +6,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { createServer, SERVER_NAME, SERVER_VERSION } from "../src/server.js";
 import { installFetch, makeMarket, resetState, routeMarket } from "./helpers.js";
+import { setWsFactory } from "../src/ws.js";
+import { guardRealSockets } from "./wsfake.js";
 
 const TOOL_NAMES = [
   "compare_funding",
@@ -38,6 +40,7 @@ describe("MCP server over in-memory transport", () => {
   });
   afterEach(async () => {
     vi.unstubAllGlobals();
+    setWsFactory();
     await client.close();
     await server.close();
   });
@@ -81,12 +84,14 @@ describe("MCP server over in-memory transport", () => {
     expect(JSON.parse(text(res)).depthRequested).toBe(10);
   });
 
-  it("get_recent_liquidations over MCP is an isError result with typed JSON", async () => {
+  it("get_recent_liquidations on hyperliquid over MCP is an isError result with typed JSON", async () => {
+    const { attempts } = guardRealSockets();
     const { fn } = installFetch(routeMarket(makeMarket()));
-    const res: any = await client.callTool({ name: "get_recent_liquidations", arguments: {} });
+    const res: any = await client.callTool({ name: "get_recent_liquidations", arguments: { exchange: "hyperliquid" } });
     expect(res.isError).toBe(true);
-    expect(JSON.parse(text(res)).results.map((r: any) => r.error.type)).toEqual(["not_supported", "not_supported", "not_supported"]);
+    expect(JSON.parse(text(res)).results.map((r: any) => r.error.type)).toEqual(["not_supported"]);
     expect(fn).not.toHaveBeenCalled();
+    expect(attempts).toEqual([]);
   });
 
   // --- How invalid input surfaces at the MCP layer -------------------------------------------
@@ -135,8 +140,12 @@ describe("MCP server over in-memory transport", () => {
   });
 
   it("get_recent_liquidations with no arguments object works", async () => {
+    guardRealSockets(); // no real sockets: binance/bybit rows become typed network_error
+    installFetch(routeMarket(makeMarket()));
     const res: any = await client.callTool({ name: "get_recent_liquidations" });
-    expect(JSON.parse(text(res)).results).toHaveLength(3);
+    const data = JSON.parse(text(res));
+    expect(data.results).toHaveLength(3);
+    expect(data.window.requestedSeconds).toBe(10);
   });
 
   it("listTools schemas are strict, with sensible types/bounds/enums/required", async () => {
@@ -164,7 +173,8 @@ describe("MCP server over in-memory transport", () => {
     const liq = byName.get_recent_liquidations;
     expect(liq.additionalProperties).toBe(false);
     expect(liq.required ?? []).toEqual([]);
-    expect(Object.keys(liq.properties).sort()).toEqual(["exchange", "symbol"]);
+    expect(Object.keys(liq.properties).sort()).toEqual(["exchange", "symbol", "window_seconds"]);
+    expect(liq.properties.window_seconds).toMatchObject({ type: "integer", minimum: 1, maximum: 30, default: 10 });
     expect(liq.properties.exchange.enum).toEqual(["binance", "bybit", "hyperliquid"]);
   });
 
@@ -250,7 +260,7 @@ describe("built dist/index.js over real stdio", () => {
       return parsed;
     });
     const init = msgs.find((x) => x.id === 1);
-    expect(init.result.serverInfo).toMatchObject({ name: "atlas-market-mcp", version: "0.1.0" });
+    expect(init.result.serverInfo).toMatchObject({ name: "atlas-market-mcp", version: "0.2.0" });
     const list = msgs.find((x) => x.id === 2);
     expect(list.result.tools.map((t: any) => t.name).sort()).toEqual(TOOL_NAMES);
     const bad = msgs.find((x) => x.id === 3);

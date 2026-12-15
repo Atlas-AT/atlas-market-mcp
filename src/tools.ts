@@ -3,6 +3,12 @@ import { MarketError, toMarketError, type ErrorPayload } from "./errors.js";
 import { adapters } from "./exchanges/index.js";
 import type { ExchangeAdapter, Level } from "./exchanges/types.js";
 import {
+  DEFAULT_WINDOW_SECONDS,
+  MAX_WINDOW_SECONDS,
+  MIN_WINDOW_SECONDS,
+  collectLiquidations,
+} from "./liquidations/index.js";
+import {
   EXCHANGES,
   MAX_SYMBOL_INPUT_LENGTH,
   SYMBOL_INPUT_PATTERN,
@@ -58,8 +64,23 @@ const shapes = {
       .describe(`Levels per side, 1-${MAX_ORDERBOOK_DEPTH} (default ${DEFAULT_ORDERBOOK_DEPTH}; Hyperliquid returns at most 20)`),
   },
   get_recent_liquidations: {
-    symbol: symbolSchema.optional(),
-    exchange: exchangeSchema.optional().describe("Exchange to query (default: all)"),
+    symbol: symbolSchema
+      .optional()
+      .describe(
+        "Perp symbol in any common form (BTC, BTCUSDT, BTC-USDT). Omit for the whole market: every symbol on Binance, the most-traded USDT perps on Bybit",
+      ),
+    exchange: exchangeSchema
+      .optional()
+      .describe("Exchange to watch (default: all; hyperliquid has no public liquidation feed)"),
+    window_seconds: z
+      .number()
+      .int()
+      .min(MIN_WINDOW_SECONDS)
+      .max(MAX_WINDOW_SECONDS)
+      .default(DEFAULT_WINDOW_SECONDS)
+      .describe(
+        `Seconds to listen to the live feeds before answering, ${MIN_WINDOW_SECONDS}-${MAX_WINDOW_SECONDS} (default ${DEFAULT_WINDOW_SECONDS}). The call takes about this long`,
+      ),
   },
   compare_funding: {
     symbols: symbolsSchema,
@@ -292,32 +313,14 @@ async function getOrderbook(args: Args<"get_orderbook">): Promise<ToolResult> {
 }
 
 async function getRecentLiquidations(args: Args<"get_recent_liquidations">): Promise<ToolResult> {
-  const symbol = args.symbol !== undefined ? normalizeSymbol(args.symbol) : null;
-  const exchanges = args.exchange ? [args.exchange] : [...EXCHANGES];
-  const supportedExchanges = EXCHANGES.filter((e) => adapters[e].liquidations.supported);
-
-  // No exchange currently exposes liquidations over keyless public REST, so every
-  // row is an explicit "not supported" error. Data is never synthesised.
-  const results = exchanges.map((exchange) => {
-    const error = new MarketError(
-      "not_supported",
-      `recent liquidations are not supported by ${exchange} public REST. ${adapters[exchange].liquidations.reason}`,
-      { exchange },
-    );
-    return { exchange, ok: false as const, supported: false, error: error.toJSON() };
+  // Liquidations are observed live over public WebSocket feeds for a short
+  // window; nothing is historical and nothing is ever synthesised.
+  const report = await collectLiquidations({
+    base: args.symbol !== undefined ? normalizeSymbol(args.symbol) : null,
+    exchanges: args.exchange ? [args.exchange] : [...EXCHANGES],
+    windowSeconds: args.window_seconds,
   });
-
-  return ok(
-    {
-      asOf: new Date().toISOString(),
-      symbol,
-      supportedExchanges,
-      summary: { ok: 0, failed: results.length },
-      results,
-      hint: "No liquidation data is returned (none is fabricated). As a proxy for liquidation pressure, use get_open_interest, get_funding and get_ticker to spot sharp OI drops with large price moves.",
-    },
-    true,
-  );
+  return ok(report.payload, report.isError);
 }
 
 async function compareFunding(args: Args<"compare_funding">): Promise<ToolResult> {
@@ -419,8 +422,8 @@ export const tools = [
   ),
   def(
     "get_recent_liquidations",
-    "Recent liquidations (not supported)",
-    "Not supported: Binance, Bybit and Hyperliquid do not expose liquidations over keyless public REST, so this always returns a not_supported error for each exchange. No liquidation data is returned or fabricated. For positioning stress, use get_open_interest, get_funding and get_ticker instead.",
+    "Live liquidations",
+    "Liquidations observed live on public WebSocket feeds (Binance USDS-M forceOrder, Bybit linear allLiquidation) during a short window: listens for window_seconds (default 10, max 30), then returns each event (side long_liquidated/short_liquidated, price, qty, notional_usd, time) plus count and notional totals by side. Not historical; a quiet market can return an empty window. Binance pushes at most one liquidation per symbol per second. Hyperliquid has no public liquidation feed (not_supported).",
     getRecentLiquidations,
   ),
   def(

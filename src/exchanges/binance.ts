@@ -86,9 +86,9 @@ export const binance: ExchangeAdapter = {
   name: NAME,
   maxDepth: 1000,
   liquidations: {
-    supported: false,
+    supported: true,
     reason:
-      "Binance retired the public REST liquidation feed (GET /fapi/v1/allForceOrders); liquidations are only published on the WebSocket stream <symbol>@forceOrder / !forceOrder@arr.",
+      "Observed live on the public WebSocket streams <symbol>@forceOrder / !forceOrder@arr (wss://fstream.binance.com/market/ws). Binance has no public REST liquidation endpoint and pushes at most one liquidation per symbol per 1000ms.",
   },
 
   getFunding(base) {

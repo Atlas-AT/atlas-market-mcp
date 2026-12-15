@@ -53,8 +53,9 @@ export interface BasisData {
 }
 
 export interface LiquidationSupport {
+  /** True when a keyless public feed (WebSocket) exposes market liquidations. */
   supported: boolean;
-  /** Why it is unsupported and what the public alternative is. */
+  /** Which public feed is used, or why there is none. */
   reason: string;
 }
 
