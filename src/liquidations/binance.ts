@@ -47,8 +47,10 @@ function parseOne(raw: unknown, only: string | null, out: Required<Pick<ParsedMe
     return;
   }
   const o = raw.o;
-  // The all-market stream can carry COIN-M contracts (st: 2), whose sizes are in contracts, not base units.
-  if (o.st !== undefined && o.st !== 1) {
+  // The all-market stream pushes the merged UM + CM universe. Binance documents the market type as the
+  // EVENT-level field `st` (1 = UM, 2 = CM), a sibling of `o`. COIN-M sizes are in contracts, not base
+  // units, so anything that is not UM is out of scope. The per-symbol stream carries no `st`.
+  if (raw.st !== undefined && raw.st !== 1 && raw.st !== "1") {
     out.ignored++;
     return;
   }
