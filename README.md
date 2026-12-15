@@ -2,6 +2,17 @@
   <img src="assets/hero.png" alt="atlas-market-mcp: keyless crypto market data for your AI agent" width="100%">
 </p>
 
+<!-- works-with logo frame goes here -->
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
+  <a href="https://modelcontextprotocol.io"><img src="https://img.shields.io/badge/MCP-server-6f42c1" alt="MCP server"></a>
+  <img src="https://img.shields.io/badge/language-TypeScript-3178c6?logo=typescript&logoColor=white" alt="TypeScript">
+  <img src="https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white" alt="Node >=20">
+  <img src="https://img.shields.io/badge/tests-432%20passing-brightgreen" alt="Tests: 432 passing">
+  <a href="https://x.com/intent/post?text=Keyless%20crypto%20market-data%20MCP%20server%3A%20funding%2C%20OI%2C%20orderbook%2C%20basis%20and%20live%20liquidations%20for%20Claude%2FCursor%20agents.&url=https%3A%2F%2Fgithub.com%2FAtlas-AT%2Fatlas-market-mcp&via=traderatlas_"><img src="https://img.shields.io/badge/Share%20on%20X-000000?style=social&logo=x&logoColor=black" alt="Share on X"></a>
+</p>
+
 # atlas-market-mcp
 
 **Keyless crypto perp market data for AI agents.** An [MCP](https://modelcontextprotocol.io) server that gives Claude, Codex, Cursor and any other MCP client live funding rates, open interest, order books, tickers and basis from **Binance USDS-M futures**, **Bybit linear** and **Hyperliquid**, plus liquidations observed live on Binance and Bybit. It runs locally over stdio, reads only public endpoints, and needs no API keys, no accounts and no wallets.
