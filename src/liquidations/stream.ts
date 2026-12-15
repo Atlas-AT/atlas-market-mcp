@@ -54,6 +54,12 @@ export interface FeedSpec {
   url: string;
   /** Text frames sent right after every (re)connect. */
   subscribe: string[];
+  /**
+   * Called on every successful (re)connect, before the subscribe frames are
+   * sent. A feed must reset any state that belongs to one connection here
+   * (e.g. which subscriptions the previous connection rejected).
+   */
+  onConnect?(): void;
   /** Application-level keepalive, where the exchange asks for one. */
   heartbeat?: { intervalMs: number; frame: string };
   parse(text: string): ParsedMessage;
@@ -339,6 +345,7 @@ export function collectFeed(spec: FeedSpec, windowMs: number): Promise<FeedResul
               droppedAt = null;
               lastDrop = undefined;
               try {
+                spec.onConnect?.();
                 for (const frame of spec.subscribe) attempt.handle?.send(frame);
               } catch (err) {
                 drop(attempt, networkError(exchange, err), true);

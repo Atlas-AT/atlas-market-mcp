@@ -149,6 +149,10 @@ export function bybitFeed(symbols: readonly string[]): FeedSpec {
       JSON.stringify({ req_id: reqId, op: "subscribe", args: args.map((s) => `${BYBIT_TOPIC_PREFIX}${s}`) }),
     ),
     heartbeat: { intervalMs: BYBIT_PING_INTERVAL_MS, frame: JSON.stringify({ req_id: "hb", op: "ping" }) },
+    // Every batch is subscribed again on a reconnect, so rejections of the previous connection no longer apply.
+    onConnect() {
+      rejected.clear();
+    },
     parse(text) {
       let body: unknown;
       try {
