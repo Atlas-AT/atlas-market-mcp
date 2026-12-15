@@ -1,5 +1,7 @@
 import { MarketError } from "../errors.js";
-import { requestJson } from "../http.js";
+import { getHttpConfig, requestJson, requestJsonWithMeta } from "../http.js";
+import { objectLevels, validateBook } from "../orderbook/book.js";
+import { parseExchangeTimestamp } from "../orderbook/freshness.js";
 import { resolveHyperliquidCoin } from "../symbols.js";
 import {
   asRecord,
@@ -9,7 +11,6 @@ import {
   type BasisData,
   type ExchangeAdapter,
   type FundingData,
-  type Level,
   type OpenInterestData,
   type OrderbookData,
   type TickerData,
@@ -95,14 +96,6 @@ function withNote<T extends { note?: string }>(base: string, coin: string, out: 
   return out;
 }
 
-function parseSide(side: unknown): Level[] {
-  if (!Array.isArray(side)) throw unexpected("l2Book");
-  return side.map((lvl) => {
-    const l = lvl as Record<string, unknown> | null;
-    return [num(l?.px, "px", NAME), num(l?.sz, "sz", NAME)] as Level;
-  });
-}
-
 export const hyperliquid: ExchangeAdapter = {
   name: NAME,
   maxDepth: MAX_DEPTH,
@@ -159,15 +152,34 @@ export const hyperliquid: ExchangeAdapter = {
     const names = universeNames(await post({ type: "meta" }, META_TTL_MS));
     const coin = resolveHyperliquidCoin(base, names);
     if (coin === undefined) throw unknownSymbol(base);
-    const raw = await post({ type: "l2Book", coin });
-    const book = asRecord(raw, "l2Book", NAME);
-    const levels = book.levels;
-    if (!Array.isArray(levels) || levels.length < 2) throw unexpected("l2Book");
+    // Order-book snapshots bypass the completed-response cache unless explicitly configured.
+    const { value: raw, meta } = await requestJsonWithMeta({
+      exchange: NAME,
+      url: URL,
+      method: "POST",
+      body: { type: "l2Book", coin },
+      ttlMs: getHttpConfig().orderbookCacheTtlMs,
+    });
+    const payload = asRecord(raw, "l2Book", NAME);
+    const levels = payload.levels;
+    if (!Array.isArray(levels) || levels.length !== 2) throw unexpected("l2Book");
+    const book = validateBook(
+      objectLevels(levels[0], "bids", NAME, "px", "sz"),
+      objectLevels(levels[1], "asks", NAME, "px", "sz"),
+      NAME,
+    );
+    const time = parseExchangeTimestamp(payload.time);
     return withNote<OrderbookData>(base, coin, {
       exchangeSymbol: coin,
-      bids: parseSide(levels[0]),
-      asks: parseSide(levels[1]),
-      timestamp: optNum(book.time),
+      bids: book.bids,
+      asks: book.asks,
+      timestamp: time.value,
+      exchangeTime: time,
+      matchingEngineTime: null,
+      retrieval: meta,
+      // l2Book takes no limit: it always returns at most 20 levels per side.
+      upstreamLimit: MAX_DEPTH,
+      diagnostics: book.diagnostics,
     });
   },
 

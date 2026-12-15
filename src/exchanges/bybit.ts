@@ -1,12 +1,13 @@
 import { MarketError } from "../errors.js";
-import { requestJson } from "../http.js";
+import { getHttpConfig, requestJsonWithMeta, type ResponseMeta } from "../http.js";
+import { tupleLevels, validateBook } from "../orderbook/book.js";
+import { firstExchangeTime, parseExchangeTimestamp } from "../orderbook/freshness.js";
 import { kiloAlias, usdtSymbol } from "../symbols.js";
 import { makeSymbolResolver } from "./alias.js";
 import {
   asRecord,
   num,
   optNum,
-  parseLevels,
   type BasisData,
   type ExchangeAdapter,
   type FundingData,
@@ -19,15 +20,29 @@ const NAME = "bybit" as const;
 const BASE_URL = "https://api.bybit.com";
 const INSTRUMENT_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_FUNDING_INTERVAL_HOURS = 8;
-const MAX_DEPTH = 500;
+/** /v5/market/orderbook accepts limit 1-1000 for linear (documented, and verified live 2026-12-15). */
+const MAX_DEPTH = 1000;
 
 /** GET a v5 market endpoint and unwrap the { retCode, retMsg, result } envelope. */
 async function get(path: string, symbol: string, extra = "", ttlMs?: number): Promise<Record<string, unknown>> {
-  const raw = await requestJson({
+  return (await getWithMeta(path, symbol, extra, ttlMs)).result;
+}
+
+async function getWithMeta(
+  path: string,
+  symbol: string,
+  extra = "",
+  ttlMs?: number,
+): Promise<{ result: Record<string, unknown>; meta: ResponseMeta }> {
+  const { value: raw, meta } = await requestJsonWithMeta({
     exchange: NAME,
     url: `${BASE_URL}${path}?category=linear&symbol=${encodeURIComponent(symbol)}${extra}`,
     ttlMs,
   });
+  return { result: unwrap(raw, symbol), meta };
+}
+
+function unwrap(raw: unknown, symbol: string): Record<string, unknown> {
   const env = asRecord(raw, "response", NAME);
   const retCode = env.retCode;
   if (retCode !== 0) {
@@ -147,13 +162,28 @@ export const bybit: ExchangeAdapter = {
 
   getOrderbook(base, depth) {
     return withSymbol<OrderbookData>(base, async (symbol) => {
-      const limit = Math.min(Math.max(depth, 1), MAX_DEPTH);
-      const r = await get("/v5/market/orderbook", symbol, `&limit=${limit}`);
+      const limit = Math.min(Math.max(Math.floor(depth), 1), MAX_DEPTH);
+      // Order-book snapshots bypass the completed-response cache unless explicitly configured.
+      const { result: r, meta } = await getWithMeta(
+        "/v5/market/orderbook",
+        symbol,
+        `&limit=${limit}`,
+        getHttpConfig().orderbookCacheTtlMs,
+      );
+      const book = validateBook(tupleLevels(r.b, "bids", NAME), tupleLevels(r.a, "asks", NAME), NAME);
+      // ts = when the system generated the snapshot, cts = matching-engine time of the book state.
+      const generated = parseExchangeTimestamp(r.ts);
+      const engine = parseExchangeTimestamp(r.cts);
       return {
         exchangeSymbol: symbol,
-        bids: parseLevels(r.b, NAME),
-        asks: parseLevels(r.a, NAME),
-        timestamp: optNum(r.ts),
+        bids: book.bids,
+        asks: book.asks,
+        timestamp: generated.value,
+        exchangeTime: firstExchangeTime(generated, engine),
+        matchingEngineTime: engine.value,
+        retrieval: meta,
+        upstreamLimit: limit,
+        diagnostics: book.diagnostics,
       };
     });
   },

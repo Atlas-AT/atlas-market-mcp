@@ -1,4 +1,7 @@
 import { MarketError } from "../errors.js";
+import type { ResponseMeta } from "../http.js";
+import type { BookDiagnostics } from "../orderbook/book.js";
+import type { ExchangeTime } from "../orderbook/freshness.js";
 import type { Exchange } from "../symbols.js";
 
 export interface FundingData {
@@ -37,11 +40,24 @@ export type Level = [price: number, size: number];
 
 export interface OrderbookData {
   exchangeSymbol: string;
-  /** Best bid first. */
+  /** Validated levels, best bid first: unique prices > 0, sizes > 0 (see orderbook/book.ts). */
   bids: Level[];
-  /** Best ask first. */
+  /** Validated levels, best ask first. */
   asks: Level[];
+  /**
+   * Legacy exchange timestamp (epoch ms): the matching-engine time where the
+   * venue publishes one, else the snapshot time. Null when missing or implausible.
+   */
   timestamp: number | null;
+  /** When the exchange produced the snapshot (Binance `E`, Bybit `ts`, Hyperliquid `time`). */
+  exchangeTime: ExchangeTime;
+  /** Matching-engine time behind the snapshot (Binance `T`, Bybit `cts`); null where not published. */
+  matchingEngineTime: number | null;
+  /** Local retrieval time and cache / coalescing provenance of the upstream response. */
+  retrieval: ResponseMeta;
+  /** Levels per side actually asked of the exchange (the venue's fixed cap where the endpoint takes no limit). */
+  upstreamLimit: number;
+  diagnostics: BookDiagnostics;
   note?: string;
 }
 
@@ -67,6 +83,7 @@ export interface ExchangeAdapter {
   getFunding(base: string): Promise<FundingData>;
   getOpenInterest(base: string): Promise<OpenInterestData>;
   getTicker(base: string): Promise<TickerData>;
+  /** Fetch one snapshot with at least `depth` levels per side where the venue allows (bounded by maxDepth). */
   getOrderbook(base: string, depth: number): Promise<OrderbookData>;
   getBasis(base: string): Promise<BasisData>;
 }
@@ -98,6 +115,10 @@ export function asRecord(value: unknown, what: string, exchange: string): Record
   return value as Record<string, unknown>;
 }
 
+/**
+ * @deprecated Lenient legacy parser, kept for embedders. The adapters use the
+ * strict shared validation in orderbook/book.ts (validateBook) instead.
+ */
 export function parseLevels(value: unknown, exchange: string): Level[] {
   if (!Array.isArray(value)) {
     throw new MarketError("upstream_error", `${exchange} returned an unexpected order book payload`, {

@@ -1,7 +1,11 @@
 import { z } from "zod";
 import { MarketError, toMarketError, type ErrorPayload } from "./errors.js";
 import { adapters } from "./exchanges/index.js";
-import type { ExchangeAdapter, Level } from "./exchanges/types.js";
+import type { ExchangeAdapter } from "./exchanges/types.js";
+import { getHttpConfig } from "./http.js";
+import { assessIntegrity, summarizeBook } from "./orderbook/book.js";
+import { assessFreshness } from "./orderbook/freshness.js";
+import { describeInstrument } from "./orderbook/instrument.js";
 import {
   DEFAULT_WINDOW_SECONDS,
   MAX_WINDOW_SECONDS,
@@ -258,58 +262,121 @@ async function getBasis(args: Args<"get_basis">): Promise<ToolResult> {
   return envelope(rows);
 }
 
-function sum(levels: Level[], f: (l: Level) => number): number {
-  return levels.reduce((acc, l) => acc + f(l), 0);
+function roundOrNull(value: number | null, digits: number): number | null {
+  return value === null ? null : round(value, digits);
+}
+
+/**
+ * Fail closed if a non-finite number is about to be serialised. JSON.stringify
+ * would silently turn NaN and Infinity into null; a typed error is more honest.
+ */
+function assertFinitePayload(value: unknown, path = "response"): void {
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      throw new MarketError("upstream_error", `refusing to serialise a non-finite number at ${path}`);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    value.forEach((item, i) => assertFinitePayload(item, `${path}[${i}]`));
+    return;
+  }
+  if (value !== null && typeof value === "object") {
+    for (const [key, item] of Object.entries(value)) assertFinitePayload(item, `${path}.${key}`);
+  }
 }
 
 async function getOrderbook(args: Args<"get_orderbook">): Promise<ToolResult> {
   const base = normalizeSymbol(args.symbol);
   const adapter = adapters[args.exchange];
   const depth = args.depth;
-  const book = await adapter.getOrderbook(base, depth);
+  const effectiveDepth = Math.min(depth, adapter.maxDepth);
+  const book = await adapter.getOrderbook(base, effectiveDepth);
+  const servedAtMs = Date.now();
 
-  const bids = [...book.bids].sort((a, b) => b[0] - a[0]).slice(0, depth);
-  const asks = [...book.asks].sort((a, b) => a[0] - b[0]).slice(0, depth);
-  const bestBid = bids[0]?.[0] ?? null;
-  const bestAsk = asks[0]?.[0] ?? null;
-  const mid = bestBid !== null && bestAsk !== null ? (bestBid + bestAsk) / 2 : null;
-  const spread = bestBid !== null && bestAsk !== null ? bestAsk - bestBid : null;
-  const bidSize = sum(bids, (l) => l[1]);
-  const askSize = sum(asks, (l) => l[1]);
-  const total = bidSize + askSize;
+  // Integrity is a property of the whole snapshot; the legacy figures cover the returned top-N levels.
+  const integrity = assessIntegrity(book.bids, book.asks, book.diagnostics);
+  const bids = book.bids.slice(0, depth);
+  const asks = book.asks.slice(0, depth);
+  const s = summarizeBook(bids, asks, integrity.status);
+
+  const instrument = describeInstrument(adapter.name, book.exchangeSymbol, args.symbol.trim());
+  const m = instrument.contractMultiplier;
+  const freshness = assessFreshness({
+    exchangeTime: book.exchangeTime,
+    matchingEngineTime: book.matchingEngineTime,
+    fetchedAtMs: book.retrieval.fetchedAt,
+    servedAtMs,
+    cacheHit: book.retrieval.cacheHit,
+    requestCoalesced: book.retrieval.coalesced,
+    staleAfterMs: getHttpConfig().orderbookStaleMs,
+  });
 
   const notes: string[] = [];
   if (book.note) notes.push(book.note);
-  if (spread !== null && spread < 0) {
+  if (integrity.status === "crossed") {
     notes.push("book is crossed (best bid above best ask); the snapshot may be inconsistent");
   }
   if (depth > adapter.maxDepth) {
     notes.push(`${adapter.name} public REST returns at most ${adapter.maxDepth} levels per side`);
   }
 
-  return ok({
-    asOf: new Date().toISOString(),
+  const payload = {
+    // When this response was built (same instant as freshness.servedAt); NOT the time of the market data.
+    asOf: new Date(servedAtMs).toISOString(),
     symbol: base,
     exchange: adapter.name,
     exchangeSymbol: book.exchangeSymbol,
     timestamp: book.timestamp,
     depthRequested: depth,
     levelsReturned: { bids: bids.length, asks: asks.length },
-    bestBid,
-    bestAsk,
-    mid: mid !== null ? round(mid, 12) : null,
-    spread: spread !== null ? round(spread) : null,
-    spreadBps: spread !== null && mid !== null && mid > 0 ? round((spread / mid) * 10_000, 6) : null,
-    bidDepth: round(bidSize, 12),
-    askDepth: round(askSize, 12),
-    bidDepthUsd: round(sum(bids, (l) => l[0] * l[1]), 10),
-    askDepthUsd: round(sum(asks, (l) => l[0] * l[1]), 10),
-    // (bid - ask) / (bid + ask) over the returned levels: +1 all bids, -1 all asks.
-    depthImbalance: total > 0 ? round((bidSize - askSize) / total, 6) : null,
+    bestBid: s.bestBid,
+    bestAsk: s.bestAsk,
+    mid: roundOrNull(s.mid, 12),
+    spread: roundOrNull(s.spread, 8),
+    spreadBps: roundOrNull(s.spreadBps, 6),
+    bidDepth: roundOrNull(s.bidSize, 12),
+    askDepth: roundOrNull(s.askSize, 12),
+    // Legacy names: these are quote-currency notionals (see quoteCurrency), not FX-converted US dollars.
+    bidDepthUsd: roundOrNull(s.bidNotional, 10),
+    askDepthUsd: roundOrNull(s.askNotional, 10),
+    // (bid - ask) / (bid + ask) over the returned levels, by quantity. Only for valid books.
+    depthImbalance: roundOrNull(s.depthImbalance, 6),
+    quoteCurrency: instrument.quoteAsset,
+    bidDepthQuote: roundOrNull(s.bidNotional, 10),
+    askDepthQuote: roundOrNull(s.askNotional, 10),
+    integrity,
+    freshness,
+    instrument,
+    // The same snapshot per ONE underlying asset; null when the contract multiplier is unknown.
+    normalized:
+      m === null
+        ? null
+        : {
+            unit: "underlying_asset",
+            baseAsset: instrument.baseAsset,
+            bestBid: roundOrNull(s.bestBid !== null ? s.bestBid / m : null, 12),
+            bestAsk: roundOrNull(s.bestAsk !== null ? s.bestAsk / m : null, 12),
+            mid: roundOrNull(s.mid !== null ? s.mid / m : null, 12),
+            bidDepth: roundOrNull(s.bidSize !== null ? s.bidSize * m : null, 12),
+            askDepth: roundOrNull(s.askSize !== null ? s.askSize * m : null, 12),
+          },
+    coverage: {
+      requestedLevels: depth,
+      effectiveRequestedLevels: effectiveDepth,
+      exchangeMaxLevels: adapter.maxDepth,
+      upstreamLevelsRequested: book.upstreamLimit,
+      returnedLevels: { bids: bids.length, asks: asks.length },
+      exchangeCapped: depth > adapter.maxDepth,
+      // A REST snapshot is a top-N view. Fewer levels than requested does not prove the whole book was captured.
+      fullBookKnown: false,
+    },
     bids: bids.map(([price, size]) => ({ price, size })),
     asks: asks.map(([price, size]) => ({ price, size })),
     ...(notes.length > 0 ? { note: notes.join("; ") } : {}),
-  });
+  };
+  assertFinitePayload(payload);
+  return ok(payload);
 }
 
 async function getRecentLiquidations(args: Args<"get_recent_liquidations">): Promise<ToolResult> {

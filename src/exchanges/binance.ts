@@ -1,12 +1,13 @@
 import { MarketError } from "../errors.js";
-import { requestJson } from "../http.js";
+import { getHttpConfig, requestJson, requestJsonWithMeta } from "../http.js";
+import { tupleLevels, validateBook } from "../orderbook/book.js";
+import { firstExchangeTime, parseExchangeTimestamp } from "../orderbook/freshness.js";
 import { kiloAlias, usdtSymbol } from "../symbols.js";
 import { makeSymbolResolver } from "./alias.js";
 import {
   asRecord,
   num,
   optNum,
-  parseLevels,
   type BasisData,
   type ExchangeAdapter,
   type FundingData,
@@ -17,7 +18,9 @@ import {
 
 const NAME = "binance" as const;
 const BASE_URL = "https://fapi.binance.com";
+/** Valid `limit` values of GET /fapi/v1/depth (request weight 2, 2, 2, 2, 5, 10, 20). */
 const DEPTH_LIMITS = [5, 10, 20, 50, 100, 500, 1000];
+const MAX_DEPTH = 1000;
 const FUNDING_INFO_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_FUNDING_INTERVAL_HOURS = 8;
 
@@ -84,7 +87,7 @@ async function fundingIntervalHours(symbol: string): Promise<number> {
 
 export const binance: ExchangeAdapter = {
   name: NAME,
-  maxDepth: 1000,
+  maxDepth: MAX_DEPTH,
   liquidations: {
     supported: true,
     reason:
@@ -138,13 +141,29 @@ export const binance: ExchangeAdapter = {
 
   getOrderbook(base, depth) {
     return withSymbol<OrderbookData>(base, async (symbol) => {
-      const limit = DEPTH_LIMITS.find((l) => l >= depth) ?? 1000;
-      const d = asRecord(await get("/fapi/v1/depth", symbol, `&limit=${limit}`), "depth", NAME);
+      const limit = DEPTH_LIMITS.find((l) => l >= depth) ?? MAX_DEPTH;
+      // Order-book snapshots bypass the completed-response cache unless explicitly configured.
+      const { value, meta } = await requestJsonWithMeta({
+        exchange: NAME,
+        url: `${BASE_URL}/fapi/v1/depth?symbol=${encodeURIComponent(symbol)}&limit=${limit}`,
+        classify: classify(symbol),
+        ttlMs: getHttpConfig().orderbookCacheTtlMs,
+      });
+      const d = asRecord(value, "depth", NAME);
+      const book = validateBook(tupleLevels(d.bids, "bids", NAME), tupleLevels(d.asks, "asks", NAME), NAME);
+      // E = message output time (when the snapshot was produced), T = transaction (matching-engine) time.
+      const output = parseExchangeTimestamp(d.E);
+      const engine = parseExchangeTimestamp(d.T);
       return {
         exchangeSymbol: symbol,
-        bids: parseLevels(d.bids, NAME),
-        asks: parseLevels(d.asks, NAME),
-        timestamp: optNum(d.T) ?? optNum(d.E),
+        bids: book.bids,
+        asks: book.asks,
+        timestamp: engine.value ?? output.value,
+        exchangeTime: firstExchangeTime(output, engine),
+        matchingEngineTime: engine.value,
+        retrieval: meta,
+        upstreamLimit: limit,
+        diagnostics: book.diagnostics,
       };
     });
   },
