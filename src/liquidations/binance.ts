@@ -32,16 +32,26 @@ function positive(value: unknown): number | null {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
+function nonNegative(value: unknown): number | null {
+  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN;
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 /**
- * forceOrder payload: { e: "forceOrder", E, o: { s, S, q, p, ap, X, T, ... } }.
+ * forceOrder payload: { e: "forceOrder", E, o: { s, S, o, f, q, p, ap, X, l, z, T }, ps?, st? }.
  * `S` is the side of the liquidation ORDER: SELL closes a long, so a long was
  * liquidated; BUY closes a short, so a short was liquidated.
  */
-function parseOne(raw: unknown, only: string | null, out: Required<Pick<ParsedMessage, "events">> & Counters): void {
+function parseOne(
+  raw: unknown,
+  only: string | null,
+  out: Required<Pick<ParsedMessage, "events">> & Counters,
+  tracker?: BinanceOrderTracker,
+): void {
   if (!isRecord(raw) || raw.e !== "forceOrder" || !isRecord(raw.o)) {
     out.malformed++;
     return;
@@ -59,8 +69,34 @@ function parseOne(raw: unknown, only: string | null, out: Required<Pick<ParsedMe
     o.S === "SELL" ? "long_liquidated" : o.S === "BUY" ? "short_liquidated" : null;
   // Average fill price when present, else the order price.
   const price = positive(o.ap) ?? positive(o.p);
-  const qty = positive(o.q);
   const timeMs = positive(o.T) ?? positive(raw.E);
+
+  // Binance sends three quantities: q = original order quantity, l = last filled quantity,
+  // z = accumulated filled quantity. The liquidated amount is what actually executed, so the
+  // reported qty is z. Only when z is absent does it fall back to q, and says so in qty_basis.
+  const orderQty = positive(o.q);
+  const lastFilled = nonNegative(o.l);
+  let qty: number | null;
+  let basis: LiquidationEvent["qty_basis"];
+  if (o.z !== undefined && o.z !== null) {
+    const filled = nonNegative(o.z);
+    if (filled === null) {
+      out.malformed++;
+      return;
+    }
+    if (filled === 0) {
+      // A liquidation order with nothing executed yet: no liquidated quantity to report.
+      if (exchangeSymbol === "" || side === null) out.malformed++;
+      else out.ignored++;
+      return;
+    }
+    qty = filled;
+    basis = "cumulative_filled";
+  } else {
+    qty = orderQty;
+    basis = "original_order";
+  }
+
   if (exchangeSymbol === "" || side === null || price === null || qty === null || timeMs === null) {
     out.malformed++;
     return;
@@ -79,17 +115,48 @@ function parseOne(raw: unknown, only: string | null, out: Required<Pick<ParsedMe
     notional_usd: price * qty,
     time: new Date(timeMs).toISOString(),
     time_ms: timeMs,
+    qty_basis: basis,
+    ...(orderQty !== null ? { order_qty: orderQty } : {}),
+    ...(lastFilled !== null ? { last_filled_qty: lastFilled } : {}),
   };
+
+  // z is cumulative per order, and the same order can be pushed again while it is still filling.
+  // Such a repeat replaces the earlier figure instead of being added to it. The payload has no
+  // order id, so an order is identified by symbol, side, original quantity, order price, type and
+  // time in force, and a repeat is only recognised while the earlier update was not final (FILLED).
+  if (tracker && basis === "cumulative_filled") {
+    const key = [exchangeSymbol, o.S, String(o.q), String(o.p), String(o.o), String(o.f)].join("|");
+    const seen = tracker.get(key);
+    if (seen && !seen.final && qty >= seen.event.qty && timeMs >= seen.event.time_ms) {
+      Object.assign(seen.event, event);
+      seen.final = o.X === "FILLED";
+      out.merged++;
+      return;
+    }
+    tracker.set(key, { event, final: o.X === "FILLED" });
+  }
   out.events.push(event);
 }
 
 interface Counters {
   malformed: number;
   ignored: number;
+  merged: number;
 }
 
-/** Parse one text frame of a forceOrder stream (raw or combined-stream wrapped, single event or array). */
-export function parseBinanceMessage(text: string, only: string | null = null): ParsedMessage {
+/** Per-window memory of liquidation orders seen so far, used to merge repeated cumulative updates. */
+export type BinanceOrderTracker = Map<string, { event: LiquidationEvent; final: boolean }>;
+
+/**
+ * Parse one text frame of a forceOrder stream (raw or combined-stream wrapped, single event or array).
+ * With a `tracker`, a repeated update of a still-filling order updates the event already emitted
+ * (in place) and is counted in `merged` instead of producing a second event.
+ */
+export function parseBinanceMessage(
+  text: string,
+  only: string | null = null,
+  tracker?: BinanceOrderTracker,
+): ParsedMessage {
   let body: unknown;
   try {
     body = JSON.parse(text);
@@ -101,11 +168,11 @@ export function parseBinanceMessage(text: string, only: string | null = null): P
   // Reply to a JSON control request: { result, id }.
   if (isRecord(body) && "id" in body && "result" in body) return {};
 
-  const out = { events: [] as LiquidationEvent[], malformed: 0, ignored: 0 };
+  const out = { events: [] as LiquidationEvent[], malformed: 0, ignored: 0, merged: 0 };
   if (Array.isArray(body)) {
-    for (const item of body) parseOne(item, only, out);
+    for (const item of body) parseOne(item, only, out, tracker);
   } else {
-    parseOne(body, only, out);
+    parseOne(body, only, out, tracker);
   }
   return out;
 }
@@ -116,10 +183,12 @@ export function parseBinanceMessage(text: string, only: string | null = null): P
  * keeps the link alive with ping frames, which the transport answers.
  */
 export function binanceFeed(exchangeSymbol: string | null): FeedSpec {
+  // One tracker per window: it survives a reconnect, so an order seen before the drop is not counted twice.
+  const tracker: BinanceOrderTracker = new Map();
   return {
     exchange: NAME,
     url: `${BINANCE_WS_BASE}/${binanceStreamName(exchangeSymbol)}`,
     subscribe: [],
-    parse: (text) => parseBinanceMessage(text, exchangeSymbol),
+    parse: (text) => parseBinanceMessage(text, exchangeSymbol, tracker),
   };
 }

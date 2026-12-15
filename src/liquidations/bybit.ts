@@ -79,6 +79,7 @@ function parseEntry(raw: unknown, frameTs: unknown): LiquidationEvent | null {
     notional_usd: price * qty,
     time: new Date(timeMs).toISOString(),
     time_ms: timeMs,
+    qty_basis: "executed",
   };
 }
 

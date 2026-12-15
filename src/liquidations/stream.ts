@@ -13,9 +13,23 @@ export interface LiquidationEvent {
   exchangeSymbol: string;
   side: LiquidationSide;
   price: number;
-  /** Size in base units of the exchange contract. */
+  /**
+   * Liquidated size in base units of the exchange contract: the quantity that
+   * actually executed (see `qty_basis`). `notional_usd` is always price x qty.
+   */
   qty: number;
+  /** price x qty in the contract's quote currency (USDT or USDC), labelled usd for compatibility. */
   notional_usd: number;
+  /**
+   * What `qty` measures. Binance: "cumulative_filled" (accumulated filled
+   * quantity `z` of the liquidation order), or "original_order" when the
+   * exchange sent no filled quantity. Bybit: "executed" (executed size `v`).
+   */
+  qty_basis?: "cumulative_filled" | "original_order" | "executed";
+  /** Binance only: original quantity of the liquidation order (`q`); may exceed `qty`. */
+  order_qty?: number;
+  /** Binance only: quantity of the order's most recent fill (`l`). */
+  last_filled_qty?: number;
   /** ISO 8601 time of the liquidation as reported by the exchange. */
   time: string;
   time_ms: number;
@@ -28,6 +42,8 @@ export interface ParsedMessage {
   malformed?: number;
   /** Well-formed entries that are out of scope (e.g. a different contract family). */
   ignored?: number;
+  /** Repeated updates of an order already reported, folded into the earlier event instead of added. */
+  merged?: number;
   warning?: string;
   /** The feed cannot deliver what was asked (e.g. every subscription was rejected). */
   fatal?: MarketError;
@@ -48,6 +64,8 @@ export interface FeedStats {
   messages: number;
   malformed: number;
   ignored: number;
+  /** Repeated cumulative updates folded into an event already reported. */
+  merged: number;
   reconnects: number;
 }
 
@@ -136,7 +154,7 @@ export function collectFeed(spec: FeedSpec, windowMs: number): Promise<FeedResul
   return new Promise<FeedResult>((resolve) => {
     const events: LiquidationEvent[] = [];
     const warnings: string[] = [];
-    const stats: FeedStats = { messages: 0, malformed: 0, ignored: 0, reconnects: 0 };
+    const stats: FeedStats = { messages: 0, malformed: 0, ignored: 0, merged: 0, reconnects: 0 };
 
     let finished = false;
     let rejected = false;
@@ -268,6 +286,7 @@ export function collectFeed(spec: FeedSpec, windowMs: number): Promise<FeedResul
       }
       if (parsed.malformed) stats.malformed += parsed.malformed;
       if (parsed.ignored) stats.ignored += parsed.ignored;
+      if (parsed.merged) stats.merged += parsed.merged;
       if (parsed.warning) warn(parsed.warning);
       if (parsed.events) for (const e of parsed.events) events.push(e);
       if (parsed.fatal && current) {

@@ -152,7 +152,7 @@ export type LiquidationRow =
       stream: string;
       coverage: string;
       window: WindowInfo;
-      stats: { messages: number; malformedSkipped: number; ignored: number; reconnects: number };
+      stats: { messages: number; malformedSkipped: number; ignored: number; mergedUpdates: number; reconnects: number };
       summary: LiquidationSummary;
       eventsReturned: number;
       eventsTruncated: boolean;
@@ -201,6 +201,11 @@ function toRow(exchange: Exchange, plan: Plan, feed: FeedResult, windowSeconds: 
       `${all.length} liquidations were observed; only the ${MAX_EVENTS_RETURNED} largest by notional are listed. The summary covers all of them.`,
     );
   }
+  if (feed.stats.merged > 0) {
+    notes.push(
+      `${feed.stats.merged} repeated update(s) of a liquidation order that was still filling were merged into the event already listed, so its cumulative filled quantity is counted once.`,
+    );
+  }
   if (feed.stats.malformed > 0) {
     notes.push(`${feed.stats.malformed} malformed message(s) or entries were skipped.`);
   }
@@ -222,6 +227,7 @@ function toRow(exchange: Exchange, plan: Plan, feed: FeedResult, windowSeconds: 
       messages: feed.stats.messages,
       malformedSkipped: feed.stats.malformed,
       ignored: feed.stats.ignored,
+      mergedUpdates: feed.stats.merged,
       reconnects: feed.stats.reconnects,
     },
     summary: summarize(all),
