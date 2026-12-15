@@ -578,7 +578,7 @@ describe("MCP layer", () => {
       const s = liq.inputSchema as any;
       expect(s.additionalProperties).toBe(false);
       expect(s.required ?? []).toEqual([]);
-      expect(Object.keys(s.properties).sort()).toEqual(["exchange", "symbol", "window_seconds"]);
+      expect(Object.keys(s.properties).sort()).toEqual(["exchange", "format", "symbol", "window_seconds"]);
       expect(s.properties.window_seconds).toMatchObject({ type: "integer", minimum: 1, maximum: 30, default: 10 });
       expect(liq.annotations).toMatchObject({ readOnlyHint: true });
       expect(liq.title ?? (liq.annotations as any)?.title).toBe("Live liquidations");
