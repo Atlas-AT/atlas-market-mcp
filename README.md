@@ -10,18 +10,22 @@ Keyless crypto perp market data for AI agents. An [MCP](https://modelcontextprot
 
 ## Install
 
-Requires Node.js 20 or newer. The server speaks MCP over stdio.
+Requires Node.js 20 or newer and git. The server speaks MCP over stdio.
+
+This package is **not published to npm**. Install it straight from GitHub: `npx` clones the repo, installs its dependencies (including TypeScript) and runs the `prepare` script, which builds `dist/`. Alternatively, clone it and build locally.
+
+### From GitHub with npx
 
 **Claude Code**
 
 ```bash
-claude mcp add atlas-market -- npx -y atlas-market-mcp
+claude mcp add atlas-market -- npx -y github:Atlas-AT/atlas-market-mcp
 ```
 
 **Claude Desktop** (`claude_desktop_config.json`)
 
 ```json
-{ "mcpServers": { "atlas-market": { "command": "npx", "args": ["-y", "atlas-market-mcp"] } } }
+{ "mcpServers": { "atlas-market": { "command": "npx", "args": ["-y", "github:Atlas-AT/atlas-market-mcp"] } } }
 ```
 
 **Codex** (`~/.codex/config.toml`)
@@ -29,23 +33,58 @@ claude mcp add atlas-market -- npx -y atlas-market-mcp
 ```toml
 [mcp_servers.atlas-market]
 command = "npx"
-args = ["-y", "atlas-market-mcp"]
+args = ["-y", "github:Atlas-AT/atlas-market-mcp"]
 ```
 
 **Cursor** (`.cursor/mcp.json` or `~/.cursor/mcp.json`)
 
 ```json
-{ "mcpServers": { "atlas-market": { "command": "npx", "args": ["-y", "atlas-market-mcp"] } } }
+{ "mcpServers": { "atlas-market": { "command": "npx", "args": ["-y", "github:Atlas-AT/atlas-market-mcp"] } } }
+```
+
+### From a local clone
+
+```bash
+git clone https://github.com/Atlas-AT/atlas-market-mcp.git
+cd atlas-market-mcp
+npm install && npm run build
+```
+
+Then point each client at the built file, using the absolute path to the clone:
+
+**Claude Code**
+
+```bash
+claude mcp add atlas-market -- node /path/to/atlas-market-mcp/dist/index.js
+```
+
+**Claude Desktop** (`claude_desktop_config.json`)
+
+```json
+{ "mcpServers": { "atlas-market": { "command": "node", "args": ["/path/to/atlas-market-mcp/dist/index.js"] } } }
+```
+
+**Codex** (`~/.codex/config.toml`)
+
+```toml
+[mcp_servers.atlas-market]
+command = "node"
+args = ["/path/to/atlas-market-mcp/dist/index.js"]
+```
+
+**Cursor** (`.cursor/mcp.json` or `~/.cursor/mcp.json`)
+
+```json
+{ "mcpServers": { "atlas-market": { "command": "node", "args": ["/path/to/atlas-market-mcp/dist/index.js"] } } }
 ```
 
 ## Example prompts
 
 - "Where is BTC funding most negative?"
 - "Compare funding for BTC, ETH, SOL and HYPE across exchanges and rank the spreads."
-- "What's getting liquidated?" (see [Liquidations](#liquidations): the server answers honestly that no venue publishes this over keyless REST and points to open interest and funding as a proxy)
+- "How much open interest is in SOL on each exchange?"
 - "Show me the top 20 levels of the ETH book on Hyperliquid. Is it bid or ask heavy?"
 - "Which of these perps trades at the biggest premium to index: BTC, ETH, DOGE, kPEPE?"
-- "How much open interest is in SOL on each exchange?"
 
 ## Tools
 
@@ -54,7 +93,7 @@ args = ["-y", "atlas-market-mcp"]
 | `get_funding` | `symbols[]`, `exchanges?` | Funding rate per interval, interval hours, annualized %, next funding time, mark price. Hyperliquid also returns `predictedFundingRate`. |
 | `get_open_interest` | `symbols[]`, `exchanges?` | Open interest in base units and USD. |
 | `get_orderbook` | `symbol`, `exchange`, `depth=10` | Top N bids/asks, best bid/ask, mid, spread (absolute and bps), bid/ask depth and depth imbalance. |
-| `get_recent_liquidations` | `symbol?`, `exchange?` | Explicit `not_supported` error per exchange (see below). Never fabricated data. |
+| `get_recent_liquidations` | `symbol?`, `exchange?` | **Not supported** on Binance, Bybit or Hyperliquid, because their public REST does not expose liquidations. Always returns a `not_supported` error per exchange (see below). Never fabricated data. |
 | `get_ticker` | `symbols[]`, `exchanges?` | Price, 24h change %, 24h volume (base and USD). |
 | `compare_funding` | `symbols[]`, `annualize=true`, `exchanges?` | Symbols ranked by cross-exchange funding spread (highest minus lowest), with per-exchange rates. |
 | `get_basis` | `symbols[]`, `exchanges?` | Mark vs index price: basis in absolute terms, bps and %. |
@@ -81,7 +120,7 @@ No supported exchange currently publishes market-wide liquidations over keyless 
 - **Bybit** v5 has no public REST liquidation endpoint. They are only on the WebSocket topic `allLiquidation.<symbol>`.
 - **Hyperliquid** has no market-wide liquidation feed in its info API (liquidations only show up in per-address fills).
 
-`get_recent_liquidations` therefore returns a clear `not supported by <exchange> public REST` error for each exchange, as an MCP tool error. It never returns made-up data. The tool exists so that an agent asked "what's getting liquidated?" gets a truthful answer and a pointer to useful proxies (sharp open-interest drops, funding and price moves).
+`get_recent_liquidations` is therefore **not supported** on Binance, Bybit or Hyperliquid: it returns a clear `not supported by <exchange> public REST` error for each exchange, as an MCP tool error. It never returns liquidation data and never makes any up. The tool only exists so that an agent asked about liquidations gets a truthful "not supported" answer and a pointer to related reads (open interest, funding and price moves).
 
 ## Symbols
 

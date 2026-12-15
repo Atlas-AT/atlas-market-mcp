@@ -419,8 +419,8 @@ export const tools = [
   ),
   def(
     "get_recent_liquidations",
-    "Recent liquidations",
-    "Recent liquidations where an exchange exposes them over keyless public REST. Currently none of Binance, Bybit or Hyperliquid do, so this returns an explicit not-supported error per exchange (never fabricated data).",
+    "Recent liquidations (not supported)",
+    "Not supported: Binance, Bybit and Hyperliquid do not expose liquidations over keyless public REST, so this always returns a not_supported error for each exchange. No liquidation data is returned or fabricated. For positioning stress, use get_open_interest, get_funding and get_ticker instead.",
     getRecentLiquidations,
   ),
   def(
