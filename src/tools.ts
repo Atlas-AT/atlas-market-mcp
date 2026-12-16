@@ -3,6 +3,18 @@ import { MarketError, toMarketError, type ErrorPayload } from "./errors.js";
 import { adapters } from "./exchanges/index.js";
 import type { ExchangeAdapter } from "./exchanges/types.js";
 import { getHttpConfig } from "./http.js";
+import {
+  DEFAULT_BANDS_BPS,
+  MAX_BANDS,
+  MAX_BAND_BPS,
+  MAX_ESTIMATES,
+  MAX_ESTIMATE_AMOUNT,
+  MIN_BAND_BPS,
+  analyzeLiquidity,
+  type DepthBand,
+  type ExecutionEstimate,
+  type LiquidityAnalytics,
+} from "./orderbook/analytics.js";
 import { assessIntegrity, summarizeBook } from "./orderbook/book.js";
 import { assessFreshness } from "./orderbook/freshness.js";
 import { describeInstrument } from "./orderbook/instrument.js";
@@ -23,6 +35,12 @@ import {
 export const MAX_SYMBOLS = 20;
 export const MAX_ORDERBOOK_DEPTH = 50;
 export const DEFAULT_ORDERBOOK_DEPTH = 10;
+/**
+ * Levels per side fetched in the single upstream request made when analytics
+ * are requested (bounded by each venue's maximum: Binance 1000 at request
+ * weight 20 of 2400 per minute, Bybit 1000, Hyperliquid 20).
+ */
+export const ANALYTICS_MAX_LEVELS = 1000;
 
 // ---------------------------------------------------------------------------
 // Input schemas
@@ -66,6 +84,38 @@ const shapes = {
       .max(MAX_ORDERBOOK_DEPTH)
       .default(DEFAULT_ORDERBOOK_DEPTH)
       .describe(`Levels per side, 1-${MAX_ORDERBOOK_DEPTH} (default ${DEFAULT_ORDERBOOK_DEPTH}; Hyperliquid returns at most 20)`),
+    analytics: z
+      .boolean()
+      .default(false)
+      .describe(
+        "Add the analytics block: top-of-book microprice and liquidity within price bands around the midpoint. Off by default to keep responses small. Implied when bands_bps or estimates is given",
+      ),
+    bands_bps: z
+      .array(z.number().min(MIN_BAND_BPS).max(MAX_BAND_BPS))
+      .min(1)
+      .max(MAX_BANDS)
+      .optional()
+      .describe(
+        `Half-widths of the liquidity bands around the midpoint in basis points, 1-${MAX_BANDS} values from ${MIN_BAND_BPS} to ${MAX_BAND_BPS} (default ${DEFAULT_BANDS_BPS.join(", ")}). Each band reports its own coverage: a band the snapshot does not reach is partial`,
+      ),
+    estimates: z
+      .array(
+        z.strictObject({
+          side: z.enum(["buy", "sell"]).describe("buy consumes asks from the lowest price up; sell consumes bids from the highest price down"),
+          amount: z.number().positive().max(MAX_ESTIMATE_AMOUNT).describe("Order size, greater than 0, in amount_unit"),
+          amount_unit: z
+            .enum(["base", "quote"])
+            .describe(
+              "base: amount is a quantity in exchange instrument units (the unit of level sizes, e.g. BTC, or 1000PEPE for 1000PEPEUSDT). quote: amount is quote currency (USDT; USD on Hyperliquid), the amount to spend for a buy or the proceeds to raise for a sell",
+            ),
+        }),
+      )
+      .min(1)
+      .max(MAX_ESTIMATES)
+      .optional()
+      .describe(
+        `Up to ${MAX_ESTIMATES} hypothetical market orders to walk through the snapshot, e.g. [{"side":"buy","amount":100000,"amount_unit":"quote"}]. Estimates only: no order is ever placed`,
+      ),
   },
   get_recent_liquidations: {
     symbol: symbolSchema
@@ -286,12 +336,87 @@ function assertFinitePayload(value: unknown, path = "response"): void {
   }
 }
 
+const PRICE_DIGITS = 15;
+const QUANTITY_DIGITS = 12;
+const NOTIONAL_OUT_DIGITS = 10;
+const RATIO_DIGITS = 6;
+
+function formatBand(band: DepthBand) {
+  return {
+    bps: band.bps,
+    lowerBound: roundOrNull(band.lowerBound, PRICE_DIGITS),
+    upperBound: roundOrNull(band.upperBound, PRICE_DIGITS),
+    coverage: band.coverage,
+    observed: {
+      bidQuantity: round(band.observed.bidQuantity, QUANTITY_DIGITS),
+      askQuantity: round(band.observed.askQuantity, QUANTITY_DIGITS),
+      bidNotional: round(band.observed.bidNotional, NOTIONAL_OUT_DIGITS),
+      askNotional: round(band.observed.askNotional, NOTIONAL_OUT_DIGITS),
+      bidLevels: band.observed.bidLevels,
+      askLevels: band.observed.askLevels,
+    },
+    quantityImbalance: roundOrNull(band.quantityImbalance, RATIO_DIGITS),
+    notionalImbalance: roundOrNull(band.notionalImbalance, RATIO_DIGITS),
+  };
+}
+
+function formatEstimate(e: ExecutionEstimate, quoteCurrency: string) {
+  const complete = e.status === "complete";
+  return {
+    side: e.side,
+    requestedAmount: e.requestedAmount,
+    amountUnit: e.amountUnit,
+    quoteCurrency,
+    status: e.status,
+    reason: e.reason,
+    filledQuantity: round(e.filledQuantity, QUANTITY_DIGITS),
+    filledQuoteNotional: round(e.filledQuoteNotional, NOTIONAL_OUT_DIGITS),
+    unfilledAmount: complete ? 0 : round(e.unfilledAmount, QUANTITY_DIGITS),
+    // A partial fill never shows as 100, however close rounding brings it.
+    fillPct: complete ? 100 : Math.min(round(e.fillPct, 10), 99.99999999),
+    vwap: roundOrNull(e.vwap, PRICE_DIGITS),
+    bestPrice: e.bestPrice,
+    worstPrice: e.worstPrice,
+    levelsConsumed: e.levelsConsumed,
+    slippageVsMidBps: roundOrNull(e.slippageVsMidBps, RATIO_DIGITS),
+    slippageVsBestBps: roundOrNull(e.slippageVsBestBps, RATIO_DIGITS),
+  };
+}
+
+function formatAnalytics(a: LiquidityAnalytics, quoteCurrency: string, reliable: boolean, withEstimates: boolean) {
+  const t = a.topOfBook;
+  return {
+    methodology: a.methodology,
+    // True only when the snapshot is structurally valid AND fresh; otherwise treat every figure here with caution.
+    reliable,
+    quoteCurrency,
+    snapshotLevels: a.snapshotLevels,
+    topOfBook: {
+      bestBidQuantity: t.bestBidQuantity,
+      bestAskQuantity: t.bestAskQuantity,
+      midprice: roundOrNull(t.midprice, PRICE_DIGITS),
+      microprice: roundOrNull(t.microprice, PRICE_DIGITS),
+      micropriceDeviation: roundOrNull(t.micropriceDeviation, 8),
+      micropriceDeviationBps: roundOrNull(t.micropriceDeviationBps, RATIO_DIGITS),
+      quantityImbalance: roundOrNull(t.quantityImbalance, RATIO_DIGITS),
+    },
+    depthBands: a.depthBands.map(formatBand),
+    ...(withEstimates ? { executionEstimates: a.executionEstimates.map((e) => formatEstimate(e, quoteCurrency)) } : {}),
+    limitations: a.limitations,
+  };
+}
+
 async function getOrderbook(args: Args<"get_orderbook">): Promise<ToolResult> {
   const base = normalizeSymbol(args.symbol);
   const adapter = adapters[args.exchange];
   const depth = args.depth;
   const effectiveDepth = Math.min(depth, adapter.maxDepth);
-  const book = await adapter.getOrderbook(base, effectiveDepth);
+  // Analytics are opt-in. When asked for, ONE deeper snapshot is fetched (the venue's maximum, at most
+  // ANALYTICS_MAX_LEVELS per side) so that price bands and book walks see as much of the book as the
+  // exchange allows in a single request. The listed levels and the legacy figures still cover `depth`.
+  const wantAnalytics = args.analytics || args.bands_bps !== undefined || args.estimates !== undefined;
+  const fetchDepth = wantAnalytics ? Math.min(adapter.maxDepth, ANALYTICS_MAX_LEVELS) : effectiveDepth;
+  const book = await adapter.getOrderbook(base, fetchDepth);
   const servedAtMs = Date.now();
 
   // Integrity is a property of the whole snapshot; the legacy figures cover the returned top-N levels.
@@ -342,6 +467,8 @@ async function getOrderbook(args: Args<"get_orderbook">): Promise<ToolResult> {
     askDepthUsd: roundOrNull(s.askNotional, 10),
     // (bid - ask) / (bid + ask) over the returned levels, by quantity. Only for valid books.
     depthImbalance: roundOrNull(s.depthImbalance, 6),
+    // The same ratio weighted by price x size (quote notional) over the returned levels. Only for valid books.
+    notionalImbalance: roundOrNull(s.notionalImbalance, 6),
     quoteCurrency: instrument.quoteAsset,
     bidDepthQuote: roundOrNull(s.bidNotional, 10),
     askDepthQuote: roundOrNull(s.askNotional, 10),
@@ -371,6 +498,25 @@ async function getOrderbook(args: Args<"get_orderbook">): Promise<ToolResult> {
       // A REST snapshot is a top-N view. Fewer levels than requested does not prove the whole book was captured.
       fullBookKnown: false,
     },
+    ...(wantAnalytics
+      ? {
+          analytics: formatAnalytics(
+            analyzeLiquidity(book.bids, book.asks, {
+              bandsBps: args.bands_bps,
+              estimates: (args.estimates ?? []).map((e) => ({
+                side: e.side,
+                amount: e.amount,
+                amountUnit: e.amount_unit,
+              })),
+              integrityStatus: integrity.status,
+              stale: freshness.status === "stale",
+            }),
+            instrument.quoteAsset,
+            integrity.analyticsValid && freshness.status === "fresh",
+            args.estimates !== undefined,
+          ),
+        }
+      : {}),
     bids: bids.map(([price, size]) => ({ price, size })),
     asks: asks.map(([price, size]) => ({ price, size })),
     ...(notes.length > 0 ? { note: notes.join("; ") } : {}),
@@ -485,7 +631,7 @@ export const tools = [
   def(
     "get_orderbook",
     "Order book",
-    "Top N order-book levels for one symbol on one exchange from a single public REST snapshot, with spread (absolute and bps), bid/ask depth and quantity imbalance. Check three things before using the numbers: integrity.status (valid, locked, crossed, one_sided, empty; derived figures are null unless analyticsValid is true), freshness.status (fresh, stale, unknown; snapshotAgeMs is measured from the exchange timestamp) and coverage (a top-N view, never the whole book; Hyperliquid returns at most 20 levels per side). Prices and sizes are in exchange instrument units: see instrument (e.g. 1000PEPEUSDT and kPEPE are per 1000 PEPE; normalized gives per-underlying figures). Notionals are in quoteCurrency (USDT on Binance and Bybit, USD on Hyperliquid), not converted. This is resting liquidity at one instant, not executed order flow, and one snapshot cannot show spoofing, absorption or directional intent.",
+    "Top N order-book levels for one symbol on one exchange from a single public REST snapshot, with spread (absolute and bps), bid/ask depth and quantity imbalance. Check three things before using the numbers: integrity.status (valid, locked, crossed, one_sided, empty; derived figures are null unless analyticsValid is true), freshness.status (fresh, stale, unknown; snapshotAgeMs is measured from the exchange timestamp) and coverage (a top-N view, never the whole book; Hyperliquid returns at most 20 levels per side). Prices and sizes are in exchange instrument units: see instrument (e.g. 1000PEPEUSDT and kPEPE are per 1000 PEPE; normalized gives per-underlying figures). Notionals are in quoteCurrency (USDT on Binance and Bybit, USD on Hyperliquid), not converted. This is resting liquidity at one instant, not executed order flow, and one snapshot cannot show spoofing, absorption or directional intent. Optional analytics (analytics: true, bands_bps, estimates) fetch one deeper snapshot and add: topOfBook microprice (a quantity-weighted top-of-book estimator, not a price forecast); depthBands, the liquidity within +/- N bps of the midpoint, where each band has coverage complete or partial and a partial band is only a lower bound with its imbalance withheld; and executionEstimates, a hypothetical market-order walk through the visible levels giving VWAP, slippage in bps (positive is adverse), fill percentage and status complete or partial. Use estimates to size the visible cost of an order, e.g. a 100000 USDT BTC buy; partial means the visible levels ran out, not that the exchange has no more liquidity. Estimates exclude fees, latency, cancellations and hidden liquidity and are not execution guarantees; no order is ever placed.",
     getOrderbook,
   ),
   def(
