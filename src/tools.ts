@@ -470,7 +470,10 @@ async function getOrderbook(args: Args<"get_orderbook">): Promise<ToolResult> {
     levelsReturned: { bids: bids.length, asks: asks.length },
     bestBid: s.bestBid,
     bestAsk: s.bestAsk,
-    mid: within(roundOrNull(s.mid, 12), s.bestBid, s.bestAsk),
+    // Kept at the 0.2.x rounding (12 significant digits) for backward compatibility. For prices with more
+    // than 12 significant digits, which no supported venue sends, analytics.topOfBook.midprice is the
+    // spread-contained value.
+    mid: roundOrNull(s.mid, 12),
     spread: roundOrNull(s.spread, 8),
     spreadBps: roundOrNull(s.spreadBps, 6),
     bidDepth: roundOrNull(s.bidSize, 12),

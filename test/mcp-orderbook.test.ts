@@ -36,18 +36,22 @@ const call = async (name: string, args: Record<string, unknown>) => {
 };
 
 describe("MCP layer, Phase A", () => {
-  it("version is 0.2.1 in package.json, SERVER_VERSION and serverInfo", () => {
+  // Phase B (0.3.0): version bumped from 0.2.1.
+  it("version is 0.3.0 in package.json, SERVER_VERSION and serverInfo", () => {
     const pkg = JSON.parse(readFileSync(join(__dirname, "..", "package.json"), "utf8"));
-    expect(pkg.version).toBe("0.2.1");
-    expect(SERVER_VERSION).toBe("0.2.1");
-    expect(client.getServerVersion()?.version).toBe("0.2.1");
+    expect(pkg.version).toBe("0.3.0");
+    expect(SERVER_VERSION).toBe("0.3.0");
+    expect(client.getServerVersion()?.version).toBe("0.3.0");
   });
 
-  it("still 7 tools; get_orderbook input schema is exactly symbol / exchange / depth", async () => {
+  // Phase B (0.3.0): analytics, bands_bps, estimates added to the input schema.
+  it("still 7 tools; get_orderbook input schema is exactly symbol / exchange / depth / analytics / bands_bps / estimates", async () => {
     const { tools } = await client.listTools();
     expect(tools).toHaveLength(7);
     const ob = tools.find((t) => t.name === "get_orderbook")!;
-    expect(Object.keys(ob.inputSchema.properties as object).sort()).toEqual(["depth", "exchange", "symbol"]);
+    expect(Object.keys(ob.inputSchema.properties as object).sort()).toEqual([
+      "analytics", "bands_bps", "depth", "estimates", "exchange", "symbol",
+    ]);
     expect(ob.inputSchema.required?.sort()).toEqual(["exchange", "symbol"]);
     expect((ob.inputSchema as any).additionalProperties).toBe(false);
     expect(ob.description).toMatch(/integrity\.status/);

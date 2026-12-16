@@ -2,6 +2,35 @@
 
 All notable changes to atlas-market-mcp. Versions follow semantic versioning. Nothing here is tagged or published until the release is approved.
 
+## 0.3.0 - Liquidity intelligence (unreleased)
+
+Builds on 0.2.1. Everything here is additive: a call without the new inputs returns what 0.2.1 returns plus one field (`notionalImbalance`). There is no new tool and no new dependency. 0.2.1 can be released on its own from the Phase A checkpoint commit.
+
+In a call that asks for analytics, `integrity` and `coverage` describe the deeper snapshot that is fetched for it, so `coverage.upstreamLevelsRequested` is larger and an integrity warning can refer to a level below the listed top N.
+
+### Added
+
+- **`notionalImbalance`** on `get_orderbook`, next to `depthImbalance`: the same ratio with each level weighted by price x size. Present in default responses; `null` unless the book is `valid`.
+- **Opt-in `analytics` block** on `get_orderbook`, requested with `analytics: true`, `bands_bps` or `estimates`:
+  - `topOfBook`: midprice, microprice (a top-of-book quantity-weighted estimator), its deviation in price and bps, and the top-of-book quantity imbalance.
+  - `depthBands`: observed bid and ask quantity and quote notional within 5, 10, 25 and 50 bps of the midpoint (or custom `bands_bps`), with coverage per side (`complete`, `partial`, `unknown`, `invalid`). Imbalances are given only for bands that are complete on both sides.
+  - `executionEstimates`: a hypothetical market-order walk through the visible levels for up to 10 orders, in base or quote units, with VWAP, best and worst price, levels consumed, fill percentage, direction-adjusted slippage against the midpoint and the best price, and a status of `complete`, `partial`, `unavailable` or `invalid`.
+  - `reliable`, `snapshotLevels`, `quoteCurrency` and a fixed list of `limitations`.
+- New optional `get_orderbook` inputs: `analytics` (boolean, default `false`), `bands_bps` (1-8 numbers, 0.1-1000) and `estimates` (1-10 objects `{side, amount, amount_unit}`).
+- When analytics are requested, one deeper snapshot is fetched: the venue's maximum, at most 1000 levels per side.
+
+### Changed
+
+- The `get_orderbook` tool description and the server instructions text describe the new metadata and analytics.
+
+### Known limitation
+
+- The top-level `mid` keeps its 0.2.x rounding to 12 significant digits so default output stays unchanged. If an exchange ever sent prices with more than 12 significant digits, the rounded `mid` could sit a hair outside the spread; `analytics.topOfBook.midprice` (15 digits, contained in the spread) does not have this problem. No supported exchange sends such prices.
+
+### Not included
+
+Persistent WebSocket order books, order book history, heatmaps, spoofing, absorption or iceberg detection, predictive signals, cross-exchange liquidity ranking (planned for 0.4.0), order execution and authentication are out of scope.
+
 ## 0.2.1 - Order book reliability and data integrity (unreleased)
 
 No new tools, no new inputs and no new dependencies. `get_orderbook` gains fields; a few existing fields change on malformed or degenerate books, as listed under "Changed".

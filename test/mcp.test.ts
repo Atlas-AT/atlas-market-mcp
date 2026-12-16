@@ -60,7 +60,8 @@ describe("MCP server over in-memory transport", () => {
     }
     const ob = tools.find((t) => t.name === "get_orderbook")!;
     const props = ob.inputSchema.properties as any;
-    expect(Object.keys(props).sort()).toEqual(["depth", "exchange", "symbol"]);
+    // Phase B (0.3.0): analytics, bands_bps, estimates added.
+    expect(Object.keys(props).sort()).toEqual(["analytics", "bands_bps", "depth", "estimates", "exchange", "symbol"]);
     expect(props.depth).toMatchObject({ type: "integer", minimum: 1, maximum: 50, default: 10 });
     expect(props.exchange.enum).toEqual(["binance", "bybit", "hyperliquid"]);
     expect(ob.inputSchema.required?.sort()).toEqual(["exchange", "symbol"]);
@@ -260,7 +261,7 @@ describe("built dist/index.js over real stdio", () => {
       return parsed;
     });
     const init = msgs.find((x) => x.id === 1);
-    expect(init.result.serverInfo).toMatchObject({ name: "atlas-market-mcp", version: "0.2.1" });
+    expect(init.result.serverInfo).toMatchObject({ name: "atlas-market-mcp", version: "0.3.0" }); // Phase B: was 0.2.1
     const list = msgs.find((x) => x.id === 2);
     expect(list.result.tools.map((t: any) => t.name).sort()).toEqual(TOOL_NAMES);
     const bad = msgs.find((x) => x.id === 3);

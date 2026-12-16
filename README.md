@@ -9,7 +9,7 @@
   <a href="https://modelcontextprotocol.io"><img src="https://img.shields.io/badge/MCP-server-6f42c1" alt="MCP server"></a>
   <img src="https://img.shields.io/badge/language-TypeScript-3178c6?logo=typescript&logoColor=white" alt="TypeScript">
   <img src="https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white" alt="Node >=20">
-  <img src="https://img.shields.io/badge/tests-432%20passing-brightgreen" alt="Tests: 432 passing">
+  <img src="https://img.shields.io/badge/tests-1407%20passing-brightgreen" alt="Tests: 1407 passing">
   <a href="https://x.com/intent/post?text=Keyless%20crypto%20market-data%20MCP%20server%3A%20funding%2C%20OI%2C%20orderbook%2C%20basis%20and%20live%20liquidations%20for%20Claude%2FCursor%20agents.&url=https%3A%2F%2Fgithub.com%2FAtlas-AT%2Fatlas-market-mcp&via=traderatlas_"><img src="https://img.shields.io/badge/Share%20on%20X-000000?style=social&logo=x&logoColor=black" alt="Share on X"></a>
 </p>
 
@@ -112,7 +112,7 @@ args = ["/path/to/atlas-market-mcp/dist/index.js"]
 | --- | --- | --- |
 | `get_funding` | `symbols[]`, `exchanges?` | Funding rate per interval, interval hours, annualized %, next funding time, mark price. Hyperliquid also returns `predictedFundingRate`. |
 | `get_open_interest` | `symbols[]`, `exchanges?` | Open interest in base units and USD. |
-| `get_orderbook` | `symbol`, `exchange`, `depth=10` | Top N bids/asks, best bid/ask, mid, spread (absolute and bps), bid/ask depth and depth imbalance, plus machine-readable `integrity`, `freshness`, `instrument` and `coverage` blocks. See [Order book reliability](#order-book-reliability). |
+| `get_orderbook` | `symbol`, `exchange`, `depth=10`, `analytics=false`, `bands_bps?`, `estimates?` | Top N bids/asks, best bid/ask, mid, spread (absolute and bps), bid/ask depth, quantity and notional imbalance, plus machine-readable `integrity`, `freshness`, `instrument` and `coverage` blocks. See [Order book reliability](#order-book-reliability). Optional `analytics`: microprice, liquidity within price bands and hypothetical execution-cost estimates. See [Liquidity analytics](#liquidity-analytics). |
 | `get_recent_liquidations` | `symbol?`, `exchange?`, `window_seconds=10` | Liquidations **observed live** on Binance and Bybit public WebSocket feeds during a short window (1-30 s): one row per event plus count and notional by side, per exchange and overall. Not historical. Hyperliquid returns `not_supported`. |
 | `get_ticker` | `symbols[]`, `exchanges?` | Price, 24h change %, 24h volume (base and USD). |
 | `compare_funding` | `symbols[]`, `annualize=true`, `exchanges?` | Symbols ranked by cross-exchange funding spread (highest minus lowest), with per-exchange rates. |
@@ -122,6 +122,7 @@ Parameter notes:
 
 - `symbols` takes 1-20 symbols; `exchanges` is any of `binance`, `bybit`, `hyperliquid` and defaults to all three.
 - `depth` is 1-50 levels per side (default 10). Hyperliquid returns at most 20; `coverage` reports the cap.
+- `analytics` (default `false`) adds the `analytics` block. `bands_bps` is 1-8 band half-widths from 0.1 to 1000 bps (default 5, 10, 25, 50). `estimates` is 1-10 hypothetical orders `{side, amount, amount_unit}`. Giving `bands_bps` or `estimates` turns analytics on.
 - `window_seconds` is 1-30 (default 10). Omit `symbol` to watch the whole market.
 - `annualize` (default `true`) ranks by annualized %; `false` ranks by the 8h-equivalent %.
 - Unknown argument keys are rejected. Every tool returns JSON as text.
@@ -159,7 +160,9 @@ Data conventions: `fundingRate` is a fraction per funding interval (0.0001 = 0.0
 - "Where is BTC funding most negative?"
 - "Compare funding for BTC, ETH, SOL and HYPE across exchanges and rank the spreads."
 - "How much open interest is in SOL on each exchange?"
-- "Show me the top 20 levels of the ETH book on Hyperliquid. Is it bid or ask heavy?"
+- "Show me the top 20 levels of the ETH book on Hyperliquid. Are there more resting bids or asks?"
+- "How much BTC liquidity is resting within 10 and 25 bps of the mid on Binance, and does the snapshot cover those bands?"
+- "What would a 100,000 USDT market buy of BTC cost against the visible Binance book right now?"
 - "Which of these perps trades at the biggest premium to index: BTC, ETH, DOGE, kPEPE?"
 
 ## Order book reliability
@@ -185,7 +188,7 @@ Every venue goes through the same checks before anything is calculated. A snapsh
 
 | `status` | Meaning | `bestBid` / `bestAsk`, levels | `mid` | `spread` | `spreadBps` | depth fields | `depthImbalance` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `valid` | Two-sided, best bid below best ask | as observed | yes | yes | yes | yes | yes |
+| `valid` | Two-sided, best bid below best ask | as observed | yes | yes | yes | yes | yes (also `notionalImbalance`) |
 | `locked` | Best bid equals best ask | as observed | yes | `0` | `0` | yes | `null` |
 | `crossed` | Best bid above best ask | as observed | `null` | negative, as observed | `null` | observed sums | `null` |
 | `one_sided` | Only bids or only asks came back | as observed | `null` | `null` | `null` | missing side is `null` | `null` |
@@ -242,6 +245,96 @@ Compatibility: before 0.2.1 a crossed book still returned `mid`, `spreadBps` and
 ```
 
 `exchangeMaxLevels` is 1000 on Binance and Bybit and 20 on Hyperliquid. `fullBookKnown` is always `false`: a REST snapshot is a top-N view, and getting fewer levels than you asked for does not prove the whole book was captured. On Binance and Bybit, Retail Price Improvement (RPI) orders are excluded from this endpoint by the exchange, and hidden or iceberg liquidity is never visible on any venue.
+
+## Liquidity analytics
+
+`get_orderbook` can add an `analytics` block computed from the same snapshot. It is off by default so ordinary responses stay small. Everything in it is deterministic arithmetic over resting orders at one instant.
+
+When analytics are requested the server makes **one** deeper upstream request: the venue's maximum, at most 1000 levels per side (Binance 1000 at request weight 20 of 2400 per minute, Bybit 1000, Hyperliquid 20). `analytics.snapshotLevels` says how many levels were analysed. The listed `bids`/`asks` and the top-level figures still cover `depth` levels. No exchange limit is bypassed and nothing beyond the fetched levels is assumed.
+
+`analytics.reliable` is `true` only when `integrity.status` is `valid` and `freshness.status` is `fresh`. For any other integrity status the derived analytics are withheld: microprice and imbalances are `null`, band coverage is `invalid` and execution estimates are `unavailable`. Only raw observations remain (the best bid and ask sizes, and the midprice of a locked book).
+
+In an analytics call, `integrity` and `coverage` describe the deeper snapshot that was fetched. A warning such as `zero_size_levels_removed` can therefore refer to a level below the listed top N, and `coverage.upstreamLevelsRequested` shows the deeper request.
+
+Band quantities and estimate fills are in exchange instrument units, like every other size in the response. For `1000PEPEUSDT` or `kPEPE` that is units of 1000 PEPE; multiply by `instrument.contractMultiplier` for underlying units. Notionals are in `quoteCurrency` and need no conversion.
+
+### What the terms mean
+
+| Term | What it is | What it is not |
+| --- | --- | --- |
+| Resting liquidity | Orders waiting in the book at the snapshot instant. | Trades. Orders can be cancelled before anyone trades against them. |
+| Executed order flow | Trades that happened. This server does not report it from the order book. | Anything derivable from a single book snapshot. |
+| Quantity imbalance (`depthImbalance`, `quantityImbalance`) | (bid quantity - ask quantity) / (bid quantity + ask quantity), from -1 to +1. | Buying or selling pressure that was executed. |
+| Notional imbalance (`notionalImbalance`) | The same ratio with each level weighted by price x size, in quote currency. It differs from the quantity imbalance when levels sit at different prices. | A different signal of direction; it is the same resting orders, weighted by value. |
+| Microprice | A top-of-book estimator that weights the best bid and ask by the size on the opposite side. | A calibrated predictive model, a forecast of the next price, or a trading signal. |
+| Snapshot-based execution estimate | The cost of walking the visible levels of this snapshot with a hypothetical market order. | A realized execution cost. It excludes fees, latency, cancellations, hidden liquidity, market reaction and exchange order rules. |
+
+A single REST snapshot cannot show spoofing, absorption, iceberg orders, aggressive buying or selling, CVD or directional conviction, and this server does not claim to detect any of them.
+
+### Top of book and microprice
+
+```
+microprice = (bestAsk x bestBidQuantity + bestBid x bestAskQuantity) / (bestBidQuantity + bestAskQuantity)
+```
+
+`analytics.topOfBook` holds `bestBidQuantity`, `bestAskQuantity`, `midprice`, `microprice`, `micropriceDeviation` (microprice - midprice, in quote currency per exchange instrument unit), `micropriceDeviationBps` and `quantityImbalance` (best bid size against best ask size). More size on the bid moves the microprice towards the ask, and the other way round; equal sizes give the midpoint. A valid microprice always lies between the best bid and the best ask. It needs a valid two-sided book. For crossed, locked, one-sided and empty books `microprice`, its deviation and `quantityImbalance` are `null`; `bestBidQuantity` and `bestAskQuantity` still show what was observed, and a locked book keeps its `midprice`. The deviation is computed as spread x imbalance / 2, with the size difference and sum taken in exact decimal arithmetic. That is the same quantity as microprice - midprice without the loss of precision from subtracting nearly equal numbers.
+
+### Liquidity bands
+
+For midpoint `M` and band `B` in basis points, the band runs from `M x (1 - B/10000)` to `M x (1 + B/10000)`. Bids at or above the lower bound and asks at or below the upper bound are inside it. Bands are cumulative: the 25 bps band includes the 10 bps band.
+
+```json
+{ "bps": 10, "lowerBound": 44149.05675, "upperBound": 44237.44325,
+  "coverage": { "bids": "complete", "asks": "partial", "overall": "partial" },
+  "observed": { "bidQuantity": 152.4, "askQuantity": 98.1, "bidNotional": 6731000, "askNotional": 4336000, "bidLevels": 402, "askLevels": 1000 },
+  "quantityImbalance": null, "notionalImbalance": null }
+```
+
+- `observed` is the liquidity seen inside the band in this snapshot: quantities in exchange instrument units, notionals in `quoteCurrency`.
+- `coverage` is decided separately for bids and asks.
+  - `complete`: the snapshot contains a level beyond the band boundary, so every visible level inside the band is counted.
+  - `partial`: the snapshot ends inside the band. The observed figures are a **lower bound**; more liquidity may rest between the deepest returned level and the boundary.
+  - `unknown`: that side has no levels.
+  - `invalid`: there is no valid midpoint (the book is not `valid`), or the band width is not usable.
+- `quantityImbalance` and `notionalImbalance` are given only when both sides are `complete`. For a partial band they are `null`, because a ratio built from a truncated side reflects where the snapshot stopped, not the market.
+- `complete` refers to the visible public book. Hidden and iceberg orders, and RPI orders on Binance and Bybit, are never part of it.
+- Hyperliquid returns at most 20 levels per side, so wide bands on Hyperliquid are usually `partial`. Deep, dense books such as BTC on Binance can also be `partial` at 25 or 50 bps even with 1000 levels.
+
+### Execution estimates
+
+Each entry of `estimates` is `{ "side": "buy" | "sell", "amount": number, "amount_unit": "base" | "quote" }`.
+
+- A **buy** consumes asks from the lowest price upward. A **sell** consumes bids from the highest price downward. The last level can be consumed in part.
+- `amount_unit: "base"` means `amount` is a quantity in exchange instrument units, the same unit as level sizes (BTC for `BTCUSDT`, units of 1000 PEPE for `1000PEPEUSDT`).
+- `amount_unit: "quote"` means `amount` is quote currency. For a buy it is the amount to **spend**; for a sell it is the **proceeds** to raise.
+
+Each estimate returns `requestedAmount`, `amountUnit`, `quoteCurrency`, `status`, `reason`, `filledQuantity`, `filledQuoteNotional`, `unfilledAmount` (in the requested unit), `fillPct` (0-100), `vwap`, `bestPrice`, `worstPrice`, `levelsConsumed`, `slippageVsMidBps` and `slippageVsBestBps`.
+
+```
+buy:  slippage bps = (vwap - reference) / reference x 10000
+sell: slippage bps = (reference - vwap) / reference x 10000
+```
+
+A positive value is an adverse cost. The references are the midpoint and the best executable price (best ask for a buy, best bid for a sell).
+
+| `status` | Meaning |
+| --- | --- |
+| `complete` | The whole amount was filled from visible levels. |
+| `partial` | The visible levels ran out (`reason: insufficient_visible_depth`). The figures cover only the part that could be filled. This is a statement about the snapshot, not about how much liquidity the exchange has. |
+| `unavailable` | No estimate was made: the snapshot is not `valid` (`snapshot_not_valid`), is known to be stale (`snapshot_stale`), or the side has no levels (`no_visible_liquidity`). |
+| `invalid` | The amount is not a finite number above zero and at most 1e15, or the side or unit is not recognised. Through the MCP tool such input is rejected as `invalid_input` before any request is made. |
+
+The walk runs in exact decimal arithmetic, with no tolerance: an order that exactly matches the visible depth is `complete` and does not touch the next level, and an order one size step larger is `partial` by exactly that step. Which levels are consumed, and whether the order completes, is decided exactly. The reported totals, `vwap` and slippage are ordinary floating-point numbers built from those levels and are shown to 15 significant digits. For a partial fill, `vwap` and both slippage figures describe only the filled part.
+
+Nothing is extrapolated beyond the visible levels and no fill is invented. These are hypothetical figures for one snapshot, not execution guarantees. No order is ever placed.
+
+### Agent usage examples
+
+1. **Inspect BTC liquidity within 10 and 25 bps.** `get_orderbook {"symbol":"BTC","exchange":"binance","bands_bps":[10,25]}`. Read `analytics.depthBands[].observed`, and check each band's `coverage` first.
+2. **Compare observed bid and ask liquidity around the midpoint.** Same call with `"analytics":true`. Use a band's `quantityImbalance` and `notionalImbalance` only when its `coverage.overall` is `complete`. Describe the result as resting orders ("more resting bids than asks within 10 bps"), not as buying pressure.
+3. **Estimate the hypothetical cost of a 100,000 USDT BTC buy.** `get_orderbook {"symbol":"BTC","exchange":"binance","estimates":[{"side":"buy","amount":100000,"amount_unit":"quote"}]}`. Report `vwap`, `slippageVsMidBps` and `status`, and say that fees, latency and hidden liquidity are excluded.
+4. **Check whether the snapshot covers the band you care about.** Look at `analytics.depthBands[].coverage`. `partial` means the figures are a lower bound; say so, and do not quote an imbalance for that band.
+5. **Explain why a one-sided or crossed snapshot supports no directional conclusion.** When `integrity.status` is `one_sided`, a side is missing from this snapshot, which can be an upstream gap; it is not evidence that nobody wants to trade that side. When it is `crossed`, the snapshot is internally inconsistent. In both cases `analyticsValid` is `false`, imbalances and microprice are `null` and execution estimates are `unavailable`.
 
 ## Liquidations
 
@@ -318,7 +411,8 @@ npm run smoke
 ```
 
 - `npm run build` compiles TypeScript to `dist/`.
-- `npm test` runs the unit tests with mocked HTTP and a mocked WebSocket: **432 tests across 13 files, all passing** (see TEST_REPORT.md).
+- `npm test` runs the unit tests with mocked HTTP and a mocked WebSocket: **1407 tests across 30 files, all passing** (see TEST_REPORT-v0.3.md; TEST_REPORT.md covers 0.1.0).
+- `npx tsx scripts/smoke-orderbook.ts` is a bounded live check of `get_orderbook` on all three venues (`--quick`, `--analytics`, `--recheck`, `--no-ws`, `--ws-tally=N`).
 - `npm run smoke` is a live check of every tool against the real public endpoints and feeds.
 
 Endpoints used: `fapi.binance.com` (`/fapi/v1/premiumIndex`, `/fundingInfo`, `/openInterest`, `/depth`, `/ticker/24hr`), `api.bybit.com` (`/v5/market/tickers`, `/orderbook`, `/instruments-info`), `api.hyperliquid.xyz/info` (`metaAndAssetCtxs`, `meta`, `predictedFundings`, `l2Book`). WebSocket feeds (liquidations only): `wss://fstream.binance.com/market/ws` and `wss://stream.bybit.com/v5/public/linear`.
