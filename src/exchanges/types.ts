@@ -45,8 +45,9 @@ export interface OrderbookData {
   /** Validated levels, best ask first. */
   asks: Level[];
   /**
-   * Legacy exchange timestamp (epoch ms): the matching-engine time where the
-   * venue publishes one, else the snapshot time. Null when missing or implausible.
+   * Legacy exchange timestamp (epoch ms), kept exactly as 0.2.0 chose it per
+   * venue: Binance `T` (matching-engine time, else `E`), Bybit `ts` (snapshot
+   * generation time, not `cts`), Hyperliquid `time`. Null when missing or implausible.
    */
   timestamp: number | null;
   /** When the exchange produced the snapshot (Binance `E`, Bybit `ts`, Hyperliquid `time`). */

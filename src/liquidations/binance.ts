@@ -117,7 +117,8 @@ function parseOne(
     }
     if (filled === 0) {
       // A liquidation order with nothing executed yet: no liquidated quantity to report.
-      if (exchangeSymbol === "" || side === null) out.malformed++;
+      // The rest of the frame must still be well formed to count as "ignored" rather than "malformed".
+      if (exchangeSymbol === "" || side === null || price === null || timeMs === null) out.malformed++;
       else out.ignored++;
       return;
     }
@@ -158,28 +159,49 @@ function parseOne(
 
   // z is cumulative per order, and the same order can be pushed again while it is still filling.
   // Such a repeat replaces the earlier figure instead of being added to it. The payload has no
-  // order id, so an order is identified by symbol, side, original quantity, order price, type and
-  // time in force, and a repeat is only recognised while the earlier update was not final (FILLED).
-  if (tracker && basis === "cumulative_filled") {
-    const key = [exchangeSymbol, o.S, String(o.q), String(o.p), String(o.o), String(o.f)].join("|");
+  // order id, so an order is identified by a proxy: symbol, side, original quantity, order price,
+  // order type and time in force. The rule is kept deliberately narrow, because a wrong merge
+  // silently drops a real liquidation:
+  //   - an order is only tracked when every part of the proxy is present and valid (a key built
+  //     from a missing q or p would lump unrelated orders together); q and p are compared as numbers;
+  //   - an order stays open only while its status says it can still fill (NEW, PARTIALLY_FILLED).
+  //     Any other status (FILLED, EXPIRED, EXPIRED_IN_MATCH, CANCELED, unknown or absent) closes it,
+  //     so a later event with the same proxy is a different order and is counted;
+  //   - a still-open state that arrives late, after a later state of the same order is on record
+  //     (open or closed), is dropped instead of being counted a second time.
+  const orderPrice = positive(o.p);
+  if (
+    tracker &&
+    basis === "cumulative_filled" &&
+    orderQty !== null &&
+    orderPrice !== null &&
+    typeof o.o === "string" &&
+    o.o !== "" &&
+    typeof o.f === "string" &&
+    o.f !== ""
+  ) {
+    const key = [exchangeSymbol, side, String(orderQty), String(orderPrice), o.o, o.f].join("|");
+    const open = o.X === "NEW" || o.X === "PARTIALLY_FILLED";
     const seen = tracker.get(key);
-    if (seen && !seen.final) {
-      if (qty >= seen.event.qty && timeMs >= seen.event.time_ms) {
+    if (seen) {
+      const later = qty >= seen.event.qty && timeMs >= seen.event.time_ms;
+      const earlier = qty <= seen.event.qty && timeMs <= seen.event.time_ms;
+      if (!seen.final && later) {
         // A later state of the same order: it replaces the earlier figure.
         if (event.order_qty === undefined) delete seen.event.order_qty;
         if (event.last_filled_qty === undefined) delete seen.event.last_filled_qty;
         Object.assign(seen.event, event);
-        seen.final = o.X === "FILLED";
+        seen.final = !open;
         out.merged++;
         return;
       }
-      if (qty <= seen.event.qty && timeMs <= seen.event.time_ms) {
-        // An earlier state of the same order arriving late: already covered by the figure on record.
+      if (open && earlier) {
+        // An earlier, still-open state of the order on record arriving late: already covered.
         out.merged++;
         return;
       }
     }
-    tracker.set(key, { event, final: o.X === "FILLED" });
+    tracker.set(key, { event, final: !open });
   }
   out.events.push(event);
 }

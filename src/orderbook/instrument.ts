@@ -144,5 +144,10 @@ export function toUnderlying(
   multiplier: number | null,
 ): { price: number; size: number } | null {
   if (multiplier === null || !(multiplier > 0) || !Number.isFinite(multiplier)) return null;
-  return { price: price / multiplier, size: size * multiplier };
+  const converted = { price: price / multiplier, size: size * multiplier };
+  // A result outside the double range (size overflow, price underflow to 0) is not a usable conversion.
+  if (!Number.isFinite(converted.size) || !Number.isFinite(converted.price) || (price > 0 && !(converted.price > 0))) {
+    return null;
+  }
+  return converted;
 }

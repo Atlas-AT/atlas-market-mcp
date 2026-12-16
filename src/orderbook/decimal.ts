@@ -78,8 +78,15 @@ export function decToNumber(a: Dec): number {
  * cancellation. Null when a + b is zero.
  */
 export function decimalImbalance(a: number, b: number): number | null {
-  const x = dec(a);
-  const y = dec(b);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || a < 0 || b < 0) {
+    throw new RangeError("decimalImbalance needs finite, non-negative inputs");
+  }
+  return decImbalance(dec(a), dec(b));
+}
+
+/** (x - y) / (x + y) for non-negative exact decimals. Null when x + y is zero. */
+export function decImbalance(x: Dec, y: Dec): number | null {
+  if (x.n < 0n || y.n < 0n) throw new RangeError("decImbalance needs non-negative inputs");
   const [nx, ny] = align(x, y);
   const sum = nx + ny;
   if (sum <= 0n) return null;

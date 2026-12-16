@@ -254,7 +254,7 @@ When analytics are requested the server makes **one** deeper upstream request: t
 
 `analytics.reliable` is `true` only when `integrity.status` is `valid` and `freshness.status` is `fresh`. For any other integrity status the derived analytics are withheld: microprice and imbalances are `null`, band coverage is `invalid` and execution estimates are `unavailable`. Only raw observations remain (the best bid and ask sizes, and the midprice of a locked book).
 
-In an analytics call, `integrity` and `coverage` describe the deeper snapshot that was fetched. A warning such as `zero_size_levels_removed` can therefore refer to a level below the listed top N, and `coverage.upstreamLevelsRequested` shows the deeper request.
+In an analytics call, `integrity` describes the deeper snapshot that was fetched, so a warning such as `zero_size_levels_removed` can refer to a level below the listed top N. In `coverage`, only `upstreamLevelsRequested` reflects the deeper request; `requestedLevels`, `effectiveRequestedLevels`, `returnedLevels` and `exchangeCapped` still describe the listed `depth` levels. Use `analytics.snapshotLevels` for how many levels the analytics saw.
 
 Band quantities and estimate fills are in exchange instrument units, like every other size in the response. For `1000PEPEUSDT` or `kPEPE` that is units of 1000 PEPE; multiply by `instrument.contractMultiplier` for underlying units. Notionals are in `quoteCurrency` and need no conversion.
 
@@ -295,7 +295,8 @@ For midpoint `M` and band `B` in basis points, the band runs from `M x (1 - B/10
   - `complete`: the snapshot contains a level beyond the band boundary, so every visible level inside the band is counted.
   - `partial`: the snapshot ends inside the band. The observed figures are a **lower bound**; more liquidity may rest between the deepest returned level and the boundary.
   - `unknown`: that side has no levels.
-  - `invalid`: there is no valid midpoint (the book is not `valid`), or the band width is not usable.
+  - `invalid`: there is no valid midpoint (the book is not `valid`), the band width is not usable, or a sum inside the band does not fit a floating-point number. The band's `observed` figures are then zero placeholders, not measurements.
+- Band sums are taken in exact decimal arithmetic. The imbalances are computed from the sums as reported (12 significant digits for quantities, 10 for notionals), the same way as the top-level `depthImbalance`, so equal reported sides give exactly `0`.
 - `quantityImbalance` and `notionalImbalance` are given only when both sides are `complete`. For a partial band they are `null`, because a ratio built from a truncated side reflects where the snapshot stopped, not the market.
 - `complete` refers to the visible public book. Hidden and iceberg orders, and RPI orders on Binance and Bybit, are never part of it.
 - Hyperliquid returns at most 20 levels per side, so wide bands on Hyperliquid are usually `partial`. Deep, dense books such as BTC on Binance can also be `partial` at 25 or 50 bps even with 1000 levels.
@@ -321,10 +322,10 @@ A positive value is an adverse cost. The references are the midpoint and the bes
 | --- | --- |
 | `complete` | The whole amount was filled from visible levels. |
 | `partial` | The visible levels ran out (`reason: insufficient_visible_depth`). The figures cover only the part that could be filled. This is a statement about the snapshot, not about how much liquidity the exchange has. |
-| `unavailable` | No estimate was made: the snapshot is not `valid` (`snapshot_not_valid`), is known to be stale (`snapshot_stale`), or the side has no levels (`no_visible_liquidity`). |
+| `unavailable` | No estimate was made: the snapshot is not `valid` (`snapshot_not_valid`), is known to be stale (`snapshot_stale`), the side has no levels (`no_visible_liquidity`), or a total does not fit a floating-point number (`not_computable`; only with sizes or prices far outside anything an exchange lists). |
 | `invalid` | The amount is not a finite number above zero and at most 1e15, or the side or unit is not recognised. Through the MCP tool such input is rejected as `invalid_input` before any request is made. |
 
-The walk runs in exact decimal arithmetic, with no tolerance: an order that exactly matches the visible depth is `complete` and does not touch the next level, and an order one size step larger is `partial` by exactly that step. Which levels are consumed, and whether the order completes, is decided exactly. The reported totals, `vwap` and slippage are ordinary floating-point numbers built from those levels and are shown to 15 significant digits. For a partial fill, `vwap` and both slippage figures describe only the filled part.
+The walk runs in exact decimal arithmetic, with no tolerance: an order that exactly matches the visible depth is `complete` and does not touch the next level, and an order one size step larger is `partial` by exactly that step. Which levels are consumed, and whether the order completes, is decided exactly. The filled totals are summed exactly and converted once. `vwap` and slippage are ordinary floating-point divisions of them. Display rounding: filled totals, `unfilledAmount` and `vwap` to 15 significant digits, `fillPct` to 10, both slippage figures to 6. For a partial fill, `vwap` and both slippage figures describe only the filled part.
 
 Nothing is extrapolated beyond the visible levels and no fill is invented. These are hypothetical figures for one snapshot, not execution guarantees. No order is ever placed.
 

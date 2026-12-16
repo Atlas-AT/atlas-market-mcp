@@ -1,5 +1,12 @@
 import type { Level } from "../exchanges/types.js";
-import { classifyBook, exactDifference, imbalance, type IntegrityStatus } from "./book.js";
+import {
+  NOTIONAL_DIGITS,
+  SIZE_DIGITS,
+  classifyBook,
+  exactDifference,
+  roundSig,
+  type IntegrityStatus,
+} from "./book.js";
 import {
   DEC_ZERO,
   dec,
@@ -167,29 +174,103 @@ export interface DepthBand {
   notionalImbalance: number | null;
 }
 
+interface DecimalLevel {
+  price: Dec;
+  size: Dec;
+  /** price x size, exact. */
+  notional: Dec;
+  priceNumber: number;
+  sizeNumber: number;
+}
+
+/**
+ * Exact decimal view of one side of a book for the duration of ONE call.
+ * Levels are converted on first use and running totals are extended on
+ * demand, so several bands and estimates over the same snapshot convert each
+ * level at most once and a small order converts only the levels it touches.
+ * Nothing is remembered between calls: a caller may reuse or mutate its level
+ * arrays freely.
+ */
+class DecimalSide {
+  private readonly converted: DecimalLevel[] = [];
+  /** cumulative[i] = exact totals of levels 0..i. */
+  private readonly cumulative: Array<{ quantity: Dec; notional: Dec }> = [];
+
+  constructor(private readonly levels: readonly Level[]) {}
+
+  get length(): number {
+    return this.levels.length;
+  }
+
+  at(index: number): DecimalLevel {
+    for (let i = this.converted.length; i <= index; i++) {
+      const [priceNumber, sizeNumber] = this.levels[i] as Level;
+      const price = dec(priceNumber);
+      const size = dec(sizeNumber);
+      this.converted.push({ price, size, notional: decMul(price, size), priceNumber, sizeNumber });
+    }
+    return this.converted[index] as DecimalLevel;
+  }
+
+  /** Exact quantity and notional of the first `count` levels. */
+  totals(count: number): { quantity: Dec; notional: Dec } {
+    if (count <= 0) return { quantity: DEC_ZERO, notional: DEC_ZERO };
+    for (let i = this.cumulative.length; i < count; i++) {
+      const level = this.at(i);
+      const previous = i === 0 ? { quantity: DEC_ZERO, notional: DEC_ZERO } : this.cumulative[i - 1]!;
+      this.cumulative.push({
+        quantity: decAdd(previous.quantity, level.size),
+        notional: decAdd(previous.notional, level.notional),
+      });
+    }
+    return this.cumulative[count - 1]!;
+  }
+}
+
+interface SideInBand {
+  quantity: number;
+  notional: number;
+  count: number;
+  coverage: CoverageState;
+}
+
 function sideInBand(
   levels: readonly Level[],
+  decimal: DecimalSide,
   boundary: number,
   side: "bids" | "asks",
-): { quantity: number; notional: number; count: number; coverage: CoverageState } {
+): SideInBand {
   const tolerance = Math.abs(boundary) * BOUNDARY_TOLERANCE;
-  let quantity = 0;
-  let notional = 0;
   let count = 0;
   let beyond = false;
-  for (const [price, size] of levels) {
+  for (const [price] of levels) {
     const inside = side === "bids" ? price >= boundary - tolerance : price <= boundary + tolerance;
     if (!inside) {
       // Levels are best-first, so the first level past the boundary proves the band is fully covered.
       beyond = true;
       break;
     }
-    quantity += size;
-    notional += price * size;
     count++;
   }
+  // Sums are taken in exact decimal arithmetic and converted once, so 0.1 + 0.2 is 0.3.
+  const totals = decimal.totals(count);
   const coverage: CoverageState = levels.length === 0 ? "unknown" : beyond ? "complete" : "partial";
-  return { quantity, notional, count, coverage };
+  return {
+    quantity: decToNumber(totals.quantity),
+    notional: decToNumber(totals.notional),
+    count,
+    coverage,
+  };
+}
+
+/**
+ * Band imbalance from the sums as they are reported (12 significant digits for
+ * quantities, 10 for notionals), exactly like the top-level depthImbalance: the
+ * published ratio is reproducible from the published figures and decimal-equal
+ * sides give exactly 0.
+ */
+function reportedImbalance(a: number, b: number, digits: number): number | null {
+  return decimalImbalance(roundSig(a, digits), roundSig(b, digits));
 }
 
 function overallCoverage(a: CoverageState, b: CoverageState): CoverageState {
@@ -245,6 +326,17 @@ export function computeDepthBands(
   midprice: number | null,
   bandsBps: readonly number[] = DEFAULT_BANDS_BPS,
 ): DepthBand[] {
+  return bandsFor(bids, asks, new DecimalSide(bids), new DecimalSide(asks), midprice, bandsBps);
+}
+
+function bandsFor(
+  bids: readonly Level[],
+  asks: readonly Level[],
+  decimalBids: DecimalSide,
+  decimalAsks: DecimalSide,
+  midprice: number | null,
+  bandsBps: readonly number[],
+): DepthBand[] {
   const usable =
     midprice !== null && Number.isFinite(midprice) && midprice > 0 && classifyBook(bids, asks) === "valid";
   return bandsBps.map((bps) => {
@@ -253,9 +345,18 @@ export function computeDepthBands(
     const upperBound = midprice * (1 + bps / 10_000);
     if (!(lowerBound > 0) || !Number.isFinite(upperBound)) return emptyBand(bps);
 
-    const bid = sideInBand(bids, lowerBound, "bids");
-    const ask = sideInBand(asks, upperBound, "asks");
-    if (!Number.isFinite(bid.notional) || !Number.isFinite(ask.notional)) return emptyBand(bps);
+    const bid = sideInBand(bids, decimalBids, lowerBound, "bids");
+    const ask = sideInBand(asks, decimalAsks, upperBound, "asks");
+    // A sum that does not fit a double (quantity or notional, either side) cannot be reported:
+    // the band is flagged invalid instead of emitting Infinity or failing the call.
+    if (
+      !Number.isFinite(bid.quantity) ||
+      !Number.isFinite(ask.quantity) ||
+      !Number.isFinite(bid.notional) ||
+      !Number.isFinite(ask.notional)
+    ) {
+      return emptyBand(bps);
+    }
     const overall = overallCoverage(bid.coverage, ask.coverage);
     const complete = overall === "complete";
     return {
@@ -271,8 +372,8 @@ export function computeDepthBands(
         askLevels: ask.count,
       },
       coverage: { bids: bid.coverage, asks: ask.coverage, overall },
-      quantityImbalance: complete ? imbalance(bid.quantity, ask.quantity) : null,
-      notionalImbalance: complete ? imbalance(bid.notional, ask.notional) : null,
+      quantityImbalance: complete ? reportedImbalance(bid.quantity, ask.quantity, SIZE_DIGITS) : null,
+      notionalImbalance: complete ? reportedImbalance(bid.notional, ask.notional, NOTIONAL_DIGITS) : null,
     };
   });
 }
@@ -305,6 +406,8 @@ export type ExecutionReason =
   | "snapshot_not_valid"
   /** The snapshot is known to be stale, so no estimate is made. */
   | "snapshot_stale"
+  /** Liquidity is visible but a total overflowed or a filled quantity underflowed to 0, so no figure is given. */
+  | "not_computable"
   /** The amount is not a finite number > 0 (or exceeds the supported maximum). */
   | "invalid_amount";
 
@@ -369,45 +472,6 @@ function emptyEstimate(
   };
 }
 
-interface DecimalLevel {
-  price: Dec;
-  size: Dec;
-  /** price x size, exact. */
-  notional: Dec;
-  priceNumber: number;
-  sizeNumber: number;
-}
-
-/**
- * Exact decimal view of one side of a book, converted level by level on first
- * use and remembered per levels array, so several estimates over the same
- * snapshot convert each level at most once and a small order converts only
- * the few levels it touches.
- */
-const decimalCache = new WeakMap<readonly Level[], Array<DecimalLevel | undefined>>();
-
-function decimalLevels(levels: readonly Level[]): { at(index: number): DecimalLevel } {
-  let converted = decimalCache.get(levels);
-  if (!converted) {
-    converted = new Array<DecimalLevel | undefined>(levels.length);
-    decimalCache.set(levels, converted);
-  }
-  const store = converted;
-  return {
-    at(index: number): DecimalLevel {
-      let level = store[index];
-      if (!level) {
-        const [priceNumber, sizeNumber] = levels[index] as Level;
-        const price = dec(priceNumber);
-        const size = dec(sizeNumber);
-        level = { price, size, notional: decMul(price, size), priceNumber, sizeNumber };
-        store[index] = level;
-      }
-      return level;
-    },
-  };
-}
-
 /** Direction-adjusted slippage in bps: positive means the execution is worse than the reference. */
 export function slippageBps(side: ExecutionSide, vwap: number, reference: number): number | null {
   if (!Number.isFinite(vwap) || !Number.isFinite(reference) || !(reference > 0)) return null;
@@ -433,6 +497,18 @@ export function estimateExecution(
   request: ExecutionRequest,
   context: ExecutionContext,
 ): ExecutionEstimate {
+  // The exact decimal view lives for this call only; nothing is cached across calls.
+  const levels = request.side === "sell" ? bids : asks;
+  return walkBook(bids, asks, new DecimalSide(levels), request, context);
+}
+
+function walkBook(
+  bids: readonly Level[],
+  asks: readonly Level[],
+  book: DecimalSide,
+  request: ExecutionRequest,
+  context: ExecutionContext,
+): ExecutionEstimate {
   const { side, amount, amountUnit } = request;
   if (
     (side !== "buy" && side !== "sell") ||
@@ -455,15 +531,13 @@ export function estimateExecution(
   // Prices, sizes and amounts are decimals, so the walk runs in exact decimal arithmetic: an order
   // that exactly matches the visible depth is complete and does not spill into the next level, and
   // an order one size step larger is partial by exactly that step. No tolerance is applied.
-  const book = decimalLevels(levels);
   const target = dec(amount);
   let filledInUnit: Dec = DEC_ZERO;
-  /** Quantity and notional of the levels consumed whole. */
+  /** Exact quantity and notional consumed so far (whole levels, plus an exact part of the last one). */
   let wholeQuantity: Dec = DEC_ZERO;
   let wholeNotional: Dec = DEC_ZERO;
-  /** The partly consumed final level, when there is one. */
+  /** Quote orders only: quantity taken from a partly consumed final level (need / price, a float division). */
   let lastQuantity = 0;
-  let lastNotional = 0;
   let levelsConsumed = 0;
   let worstPrice = bestPrice;
   let complete = false;
@@ -490,11 +564,12 @@ export function estimateExecution(
     if (fits > 0) {
       // Final level, consumed in part: take only what is still needed.
       if (amountUnit === "base") {
-        lastQuantity = decToNumber(need);
-        lastNotional = decToNumber(decMul(need, level.price));
+        // Exact: the totals are summed as decimals and converted to a number once.
+        wholeQuantity = decAdd(wholeQuantity, need);
+        wholeNotional = decAdd(wholeNotional, decMul(need, level.price));
       } else {
-        lastNotional = decToNumber(need);
-        lastQuantity = Math.min(level.sizeNumber, lastNotional / level.priceNumber);
+        wholeNotional = decAdd(wholeNotional, need);
+        lastQuantity = Math.min(level.sizeNumber, decToNumber(need) / level.priceNumber);
       }
       filledInUnit = target;
       complete = true;
@@ -509,12 +584,13 @@ export function estimateExecution(
   // The filled total in the requested unit is the requested amount itself when the order is complete.
   const filledQuantity =
     complete && amountUnit === "base" ? amount : decToNumber(wholeQuantity) + lastQuantity;
-  const filledQuote =
-    complete && amountUnit === "quote" ? amount : decToNumber(wholeNotional) + lastNotional;
+  const filledQuote = complete && amountUnit === "quote" ? amount : decToNumber(wholeNotional);
   const filledNumber = complete ? amount : decToNumber(filledInUnit);
 
+  // Liquidity is visible, but the result does not fit a double (a total overflowed, or a tiny quote
+  // order bought a quantity that underflowed to 0). No figure is invented.
   if (!Number.isFinite(filledQuantity) || !Number.isFinite(filledQuote) || !(filledQuantity > 0)) {
-    return emptyEstimate(request, "unavailable", "no_visible_liquidity", bestPrice);
+    return emptyEstimate(request, "unavailable", "not_computable", bestPrice);
   }
 
   // One level means the VWAP is that level's price exactly. Otherwise it is a weighted mean of the consumed
@@ -589,14 +665,26 @@ export function analyzeLiquidity(
   const topOfBook = computeTopOfBook(bids, asks);
   const midprice = status === "valid" ? topOfBook.midprice : null;
   const blocked = status !== "valid" ? "snapshot_not_valid" : options.stale ? "snapshot_stale" : null;
+  // One exact decimal view per side, shared by every band and estimate of THIS call and then discarded.
+  const decimalBids = new DecimalSide(bids);
+  const decimalAsks = new DecimalSide(asks);
   return {
     methodology: "resting_l2_snapshot",
     snapshotLevels: { bids: bids.length, asks: asks.length },
     topOfBook,
-    depthBands: computeDepthBands(bids, asks, midprice, normalizeBands(options.bandsBps ?? DEFAULT_BANDS_BPS)),
+    depthBands: bandsFor(
+      bids,
+      asks,
+      decimalBids,
+      decimalAsks,
+      midprice,
+      normalizeBands(options.bandsBps ?? DEFAULT_BANDS_BPS),
+    ),
     executionEstimates: (options.estimates ?? [])
       .slice(0, MAX_ESTIMATES)
-      .map((request) => estimateExecution(bids, asks, request, { midprice, blocked })),
+      .map((request) =>
+        walkBook(bids, asks, request.side === "sell" ? decimalBids : decimalAsks, request, { midprice, blocked }),
+      ),
     limitations: ANALYTICS_LIMITATIONS,
   };
 }

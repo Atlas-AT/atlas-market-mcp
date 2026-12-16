@@ -312,6 +312,13 @@ async function getBasis(args: Args<"get_basis">): Promise<ToolResult> {
   return envelope(rows);
 }
 
+/** value x factor for a positive value, or null when the input is null or the result is not a finite number > 0. */
+function scaled(value: number | null, factor: number, divide = false): number | null {
+  if (value === null) return null;
+  const result = divide ? value / factor : value * factor;
+  return Number.isFinite(result) && result > 0 ? result : null;
+}
+
 function roundOrNull(value: number | null, digits: number): number | null {
   return value === null ? null : round(value, digits);
 }
@@ -498,11 +505,13 @@ async function getOrderbook(args: Args<"get_orderbook">): Promise<ToolResult> {
         : {
             unit: "underlying_asset",
             baseAsset: instrument.baseAsset,
-            bestBid: roundOrNull(s.bestBid !== null ? s.bestBid / m : null, 12),
-            bestAsk: roundOrNull(s.bestAsk !== null ? s.bestAsk / m : null, 12),
-            mid: roundOrNull(s.mid !== null ? s.mid / m : null, 12),
-            bidDepth: roundOrNull(s.bidSize !== null ? s.bidSize * m : null, 12),
-            askDepth: roundOrNull(s.askSize !== null ? s.askSize * m : null, 12),
+            // A scaled value that leaves the double range (or a price that underflows to 0) is null,
+            // not a failed call: the exchange-native figures above remain valid.
+            bestBid: roundOrNull(scaled(s.bestBid, m, true), 12),
+            bestAsk: roundOrNull(scaled(s.bestAsk, m, true), 12),
+            mid: roundOrNull(scaled(s.mid, m, true), 12),
+            bidDepth: roundOrNull(scaled(s.bidSize, m), 12),
+            askDepth: roundOrNull(scaled(s.askSize, m), 12),
           },
     coverage: {
       requestedLevels: depth,

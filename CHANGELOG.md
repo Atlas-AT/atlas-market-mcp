@@ -6,7 +6,7 @@ All notable changes to atlas-market-mcp. Versions follow semantic versioning. No
 
 Builds on 0.2.1. Everything here is additive: a call without the new inputs returns what 0.2.1 returns plus one field (`notionalImbalance`). There is no new tool and no new dependency. 0.2.1 can be released on its own from the Phase A checkpoint commit.
 
-In a call that asks for analytics, `integrity` and `coverage` describe the deeper snapshot that is fetched for it, so `coverage.upstreamLevelsRequested` is larger and an integrity warning can refer to a level below the listed top N.
+In a call that asks for analytics, `integrity` describes the deeper snapshot that is fetched for it, so a warning can refer to a level below the listed top N. In `coverage`, only `upstreamLevelsRequested` reflects the deeper request; the other fields still describe the listed `depth` levels, and `analytics.snapshotLevels` says how many levels were analysed.
 
 ### Added
 
@@ -22,6 +22,14 @@ In a call that asks for analytics, `integrity` and `coverage` describe the deepe
 ### Changed
 
 - The `get_orderbook` tool description and the server instructions text describe the new metadata and analytics.
+
+### Fixed after independent audit (before any 0.3.0 release)
+
+- Liquidity bands: a quantity sum too large for a floating-point number made the call fail. Such a band is now reported with coverage `invalid`.
+- Liquidity bands: sums are exact decimals and imbalances come from the sums as reported, so `0.1 + 0.2` against `0.3` gives exactly `0` instead of `9.25e-17`.
+- Execution estimates no longer keep any state between calls, and a result that does not fit a floating-point number is `unavailable` with reason `not_computable`.
+- `normalized`: a scaled value outside the floating-point range is `null` instead of failing the call.
+- Binance liquidations (changes behaviour of 0.2.1): the rule that merges repeated updates of one order is narrower. An order is tracked only when its original quantity, price, type and time in force are all present; any status other than `NEW` or `PARTIALLY_FILLED` (for example `EXPIRED` or `CANCELED`) closes it, so a later liquidation with the same figures is counted separately; and a late partial update that arrives after the final one is not counted twice. A zero-fill frame with a bad price or time is counted as malformed, not ignored.
 
 ### Known limitation
 
