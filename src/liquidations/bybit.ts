@@ -28,7 +28,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function positive(value: unknown): number | null {
-  const n = typeof value === "number" ? value : typeof value === "string" && value !== "" ? Number(value) : NaN;
+  // Strings must be plain decimals, as Bybit sends them: no whitespace, signs, exponents or hex.
+  const n = typeof value === "number" ? value : typeof value === "string" && /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : NaN;
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 

@@ -28,13 +28,19 @@ export function baseOf(exchangeSymbol: string): string {
 }
 
 function positive(value: unknown): number | null {
-  const n = typeof value === "number" ? value : typeof value === "string" && value !== "" ? Number(value) : NaN;
+  // Strings must be plain decimals, as Binance sends them: no whitespace, signs, exponents or hex.
+  const n = typeof value === "number" ? value : typeof value === "string" && /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : NaN;
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
 function nonNegative(value: unknown): number | null {
-  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN;
+  const n = typeof value === "number" ? value : typeof value === "string" && /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : NaN;
   return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+/** True when a symbol-type field is absent or says USDS-M (1). Any other value means another contract family. */
+function isUsdsMargined(st: unknown): boolean {
+  return st === undefined || st === null || st === 1 || st === "1";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -42,7 +48,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * forceOrder payload: { e: "forceOrder", E, o: { s, S, o, f, q, p, ap, X, l, z, T }, ps?, st? }.
+ * forceOrder payload: { e: "forceOrder", E, o: { s, S, o, f, q, p, ap, X, l, z, T, ps?, st? } }.
  * `S` is the side of the liquidation ORDER: SELL closes a long, so a long was
  * liquidated; BUY closes a short, so a short was liquidated.
  */
@@ -57,10 +63,12 @@ function parseOne(
     return;
   }
   const o = raw.o;
-  // The all-market stream pushes the merged UM + CM universe. Binance documents the market type as the
-  // EVENT-level field `st` (1 = UM, 2 = CM), a sibling of `o`. COIN-M sizes are in contracts, not base
-  // units, so anything that is not UM is out of scope. The per-symbol stream carries no `st`.
-  if (raw.st !== undefined && raw.st !== 1 && raw.st !== "1") {
+  // The all-market stream pushes the merged UM + CM universe, with the market type in `st`
+  // (1 = UM, 2 = CM). Live frames carry `st` INSIDE the order object `o` (verified on the public
+  // stream, 2026-12-15), while Binance's documentation shows it at event level, next to `o`. Both
+  // placements are honoured so a COIN-M event is filtered wherever the field appears. COIN-M sizes
+  // are in contracts, not base units, so anything that is not UM is out of scope.
+  if (!isUsdsMargined(o.st) || !isUsdsMargined(raw.st)) {
     out.ignored++;
     return;
   }
@@ -127,11 +135,21 @@ function parseOne(
   if (tracker && basis === "cumulative_filled") {
     const key = [exchangeSymbol, o.S, String(o.q), String(o.p), String(o.o), String(o.f)].join("|");
     const seen = tracker.get(key);
-    if (seen && !seen.final && qty >= seen.event.qty && timeMs >= seen.event.time_ms) {
-      Object.assign(seen.event, event);
-      seen.final = o.X === "FILLED";
-      out.merged++;
-      return;
+    if (seen && !seen.final) {
+      if (qty >= seen.event.qty && timeMs >= seen.event.time_ms) {
+        // A later state of the same order: it replaces the earlier figure.
+        if (event.order_qty === undefined) delete seen.event.order_qty;
+        if (event.last_filled_qty === undefined) delete seen.event.last_filled_qty;
+        Object.assign(seen.event, event);
+        seen.final = o.X === "FILLED";
+        out.merged++;
+        return;
+      }
+      if (qty <= seen.event.qty && timeMs <= seen.event.time_ms) {
+        // An earlier state of the same order arriving late: already covered by the figure on record.
+        out.merged++;
+        return;
+      }
     }
     tracker.set(key, { event, final: o.X === "FILLED" });
   }
