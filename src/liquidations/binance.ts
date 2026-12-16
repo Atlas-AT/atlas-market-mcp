@@ -1,5 +1,12 @@
 import { normalizeSymbol } from "../symbols.js";
-import type { FeedSpec, LiquidationEvent, LiquidationSide, ParsedMessage } from "./stream.js";
+import {
+  eventNotional,
+  eventTime,
+  type FeedSpec,
+  type LiquidationEvent,
+  type LiquidationSide,
+  type ParsedMessage,
+} from "./stream.js";
 
 const NAME = "binance" as const;
 
@@ -38,9 +45,12 @@ function nonNegative(value: unknown): number | null {
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
-/** True when a symbol-type field is absent or says USDS-M (1). Any other value means another contract family. */
+/**
+ * True when a symbol-type field is absent or says USDS-M (1). Any other present
+ * value, including null, is treated as another contract family (fail closed).
+ */
 function isUsdsMargined(st: unknown): boolean {
-  return st === undefined || st === null || st === 1 || st === "1";
+  return st === undefined || st === 1 || st === "1";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -75,9 +85,22 @@ function parseOne(
   const exchangeSymbol = typeof o.s === "string" ? o.s : "";
   const side: LiquidationSide | null =
     o.S === "SELL" ? "long_liquidated" : o.S === "BUY" ? "short_liquidated" : null;
-  // Average fill price when present, else the order price.
-  const price = positive(o.ap) ?? positive(o.p);
-  const timeMs = positive(o.T) ?? positive(raw.E);
+  // Average fill price when Binance sends one; the order price only when it is absent or zero.
+  // A present but malformed average price makes the event malformed: it is never silently
+  // replaced by the order price, which for a liquidation is the bankruptcy price.
+  let price: number | null;
+  if (o.ap === undefined || o.ap === null || o.ap === "") {
+    price = positive(o.p);
+  } else {
+    const average = nonNegative(o.ap);
+    if (average === null) {
+      out.malformed++;
+      return;
+    }
+    price = average > 0 ? average : positive(o.p);
+  }
+  // Order trade time, else the event time; implausible values are not used.
+  const timeMs = eventTime(o.T, raw.E);
 
   // Binance sends three quantities: q = original order quantity, l = last filled quantity,
   // z = accumulated filled quantity. The liquidated amount is what actually executed, so the
@@ -109,6 +132,11 @@ function parseOne(
     out.malformed++;
     return;
   }
+  const notional = eventNotional(price, qty);
+  if (notional === null) {
+    out.malformed++;
+    return;
+  }
   if (only !== null && exchangeSymbol !== only) {
     out.ignored++;
     return;
@@ -120,7 +148,7 @@ function parseOne(
     side,
     price,
     qty,
-    notional_usd: price * qty,
+    notional_usd: notional,
     time: new Date(timeMs).toISOString(),
     time_ms: timeMs,
     qty_basis: basis,

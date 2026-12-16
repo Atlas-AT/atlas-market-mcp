@@ -296,8 +296,8 @@ async function getOrderbook(args: Args<"get_orderbook">): Promise<ToolResult> {
 
   // Integrity is a property of the whole snapshot; the legacy figures cover the returned top-N levels.
   const integrity = assessIntegrity(book.bids, book.asks, book.diagnostics);
-  const bids = book.bids.slice(0, depth);
-  const asks = book.asks.slice(0, depth);
+  const bids = book.bids.slice(0, effectiveDepth);
+  const asks = book.asks.slice(0, effectiveDepth);
   const s = summarizeBook(bids, asks, integrity.status);
 
   const instrument = describeInstrument(adapter.name, book.exchangeSymbol, args.symbol.trim());
@@ -387,6 +387,7 @@ async function getRecentLiquidations(args: Args<"get_recent_liquidations">): Pro
     exchanges: args.exchange ? [args.exchange] : [...EXCHANGES],
     windowSeconds: args.window_seconds,
   });
+  assertFinitePayload(report.payload);
   return ok(report.payload, report.isError);
 }
 
@@ -484,7 +485,7 @@ export const tools = [
   def(
     "get_orderbook",
     "Order book",
-    "Top N order-book levels for one symbol on one exchange, with spread (absolute and bps) and bid/ask depth imbalance.",
+    "Top N order-book levels for one symbol on one exchange from a single public REST snapshot, with spread (absolute and bps), bid/ask depth and quantity imbalance. Check three things before using the numbers: integrity.status (valid, locked, crossed, one_sided, empty; derived figures are null unless analyticsValid is true), freshness.status (fresh, stale, unknown; snapshotAgeMs is measured from the exchange timestamp) and coverage (a top-N view, never the whole book; Hyperliquid returns at most 20 levels per side). Prices and sizes are in exchange instrument units: see instrument (e.g. 1000PEPEUSDT and kPEPE are per 1000 PEPE; normalized gives per-underlying figures). Notionals are in quoteCurrency (USDT on Binance and Bybit, USD on Hyperliquid), not converted. This is resting liquidity at one instant, not executed order flow, and one snapshot cannot show spoofing, absorption or directional intent.",
     getOrderbook,
   ),
   def(

@@ -1,5 +1,6 @@
 import { MarketError } from "../errors.js";
 import { statusError } from "../http.js";
+import { parseExchangeTimestamp } from "../orderbook/freshness.js";
 import type { Exchange } from "../symbols.js";
 import { getWsFactory, type WsHandle } from "../ws.js";
 
@@ -33,6 +34,29 @@ export interface LiquidationEvent {
   /** ISO 8601 time of the liquidation as reported by the exchange. */
   time: string;
   time_ms: number;
+}
+
+/**
+ * Largest notional accepted for one liquidation, in quote currency. Far above
+ * any real liquidation; anything larger is a malformed entry, not a market
+ * event. Totals are summed in integer cents and stay exact while one side's
+ * total is below 2^53 cents (about 9e13 in quote currency).
+ */
+export const MAX_EVENT_NOTIONAL = 1e12;
+
+/** price x qty when it is a finite, positive, plausible amount; null otherwise. */
+export function eventNotional(price: number, qty: number): number | null {
+  const notional = price * qty;
+  return Number.isFinite(notional) && notional > 0 && notional <= MAX_EVENT_NOTIONAL ? notional : null;
+}
+
+/** First candidate that is a plausible epoch-millisecond timestamp; null when none is. */
+export function eventTime(...candidates: unknown[]): number | null {
+  for (const candidate of candidates) {
+    const parsed = parseExchangeTimestamp(candidate);
+    if (parsed.state === "ok") return parsed.value;
+  }
+  return null;
 }
 
 /** What a feed's parser made of one text frame. */

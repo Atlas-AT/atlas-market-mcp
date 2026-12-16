@@ -1,7 +1,14 @@
 import { MarketError } from "../errors.js";
 import { requestJson } from "../http.js";
 import { baseOf } from "./binance.js";
-import type { FeedSpec, LiquidationEvent, LiquidationSide, ParsedMessage } from "./stream.js";
+import {
+  eventNotional,
+  eventTime,
+  type FeedSpec,
+  type LiquidationEvent,
+  type LiquidationSide,
+  type ParsedMessage,
+} from "./stream.js";
 
 const NAME = "bybit" as const;
 
@@ -68,8 +75,10 @@ function parseEntry(raw: unknown, frameTs: unknown): LiquidationEvent | null {
     raw.S === "Buy" ? "long_liquidated" : raw.S === "Sell" ? "short_liquidated" : null;
   const price = positive(raw.p);
   const qty = positive(raw.v);
-  const timeMs = positive(raw.T) ?? positive(frameTs);
+  const timeMs = eventTime(raw.T, frameTs);
   if (exchangeSymbol === "" || side === null || price === null || qty === null || timeMs === null) return null;
+  const notional = eventNotional(price, qty);
+  if (notional === null) return null;
   return {
     exchange: NAME,
     symbol: baseOf(exchangeSymbol),
@@ -77,7 +86,7 @@ function parseEntry(raw: unknown, frameTs: unknown): LiquidationEvent | null {
     side,
     price,
     qty,
-    notional_usd: price * qty,
+    notional_usd: notional,
     time: new Date(timeMs).toISOString(),
     time_ms: timeMs,
     qty_basis: "executed",
