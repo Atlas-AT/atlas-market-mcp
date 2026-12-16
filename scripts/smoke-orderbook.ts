@@ -351,8 +351,9 @@ function verifyFromListed(d: any, ref: typeof import("../test/analytics-ref.js")
       status: "complete",
       levelsConsumed: r.levelsConsumed,
       worstPrice: Number(r.worstPrice),
-      filledQuantity: ref.sig(ref.num(r.filledQty), 12),
-      filledQuoteNotional: ref.sig(ref.num(r.filledNotional), 10),
+      // The tool reports filledQuantity / filledQuoteNotional with 15 significant digits (PRICE_DIGITS).
+      filledQuantity: ref.sig(ref.num(r.filledQty), 15),
+      filledQuoteNotional: ref.sig(ref.num(r.filledNotional), 15),
       vwap: ref.sig(ref.num(r.vwap!), 15),
       slippageVsMidBps: ref.sig(ref.num(ref.refSlippage(e.side, r.vwap!, mid)), 6),
       slippageVsBestBps: ref.sig(ref.num(ref.refSlippage(e.side, r.vwap!, ref.qs(levels[0]![0]))), 6),

@@ -374,8 +374,8 @@ describe("Gate: the 7 MCP tools over an in-memory MCP transport (tools/list + on
 });
 
 // ---------------------------------------------------------------------------
-// New findings in round 3. These tests state the expected behaviour; they FAIL against the
-// current implementation and are left failing on purpose (see QA report, R3-1 and R3-2).
+// New findings in round 3 (QA report, R3-1 and R3-2). These tests state the expected behaviour;
+// they failed when written and pass since the fixes landed. They stay as regression tests.
 describe("R3 new findings", () => {
   it("R3-2: an entry with an out-of-range time is malformed; well-formed siblings in the same Binance frame survive", () => {
     let r: ReturnType<typeof parseBinanceMessage> | undefined;

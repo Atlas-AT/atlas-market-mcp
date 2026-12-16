@@ -12,6 +12,8 @@ import {
   isValidBandBps,
   normalizeBands,
 } from "../src/orderbook/analytics.js";
+import { NOTIONAL_DIGITS, SIZE_DIGITS, roundSig } from "../src/orderbook/book.js";
+import { decimalImbalance } from "../src/orderbook/decimal.js";
 import { bookSide, installFetch, makeMarket, resetState, routeMarket } from "./helpers.js";
 import { fixedBook, isBookCall, orderbook, pinClock, routeBook } from "./obhelpers.js";
 import {
@@ -264,10 +266,12 @@ describe("cumulative quantity and notional vs an exact BigInt reference", () => 
         const tag = `case ${i} bps ${bps}`;
         expect(b.observed.bidLevels, tag).toBe(r.bidLevels);
         expect(b.observed.askLevels, tag).toBe(r.askLevels);
-        expect(close(b.observed.bidQuantity, num(r.bidQty), 1e-12), tag).toBe(true);
-        expect(close(b.observed.askQuantity, num(r.askQty), 1e-12), tag).toBe(true);
-        expect(close(b.observed.bidNotional, num(r.bidNotional), 1e-12), tag).toBe(true);
-        expect(close(b.observed.askNotional, num(r.askNotional), 1e-12), tag).toBe(true);
+        // Contract since f745910 (audit M1): sums are exact decimals converted once, so they equal the
+        // correctly rounded exact reference (previously: float accumulation within 1e-12 relative).
+        expect(b.observed.bidQuantity, tag).toBe(num(r.bidQty));
+        expect(b.observed.askQuantity, tag).toBe(num(r.askQty));
+        expect(b.observed.bidNotional, tag).toBe(num(r.bidNotional));
+        expect(b.observed.askNotional, tag).toBe(num(r.askNotional));
         expect(b.coverage.bids, tag).toBe(r.bidCoverage);
         expect(b.coverage.asks, tag).toBe(r.askCoverage);
         const overall = r.bidCoverage === "complete" && r.askCoverage === "complete" ? "complete" : "partial";
@@ -275,10 +279,20 @@ describe("cumulative quantity and notional vs an exact BigInt reference", () => 
         if (overall === "complete") {
           const qi = refImbalance(r.bidQty, r.askQty);
           const ni = refImbalance(r.bidNotional, r.askNotional);
+          // Contract since f745910 (audit M1): band imbalances are computed from the sums as reported
+          // (12 significant digits for quantities, 10 for notionals), like the top-level depthImbalance.
+          // They equal that exactly, and stay within an absolute 1e-9 of the exact-sum imbalance
+          // (previously compared to the exact-sum imbalance at 1e-9 relative, which no longer holds).
+          expect(b.quantityImbalance, tag).toBe(
+            decimalImbalance(roundSig(b.observed.bidQuantity, SIZE_DIGITS), roundSig(b.observed.askQuantity, SIZE_DIGITS)),
+          );
+          expect(b.notionalImbalance, tag).toBe(
+            decimalImbalance(roundSig(b.observed.bidNotional, NOTIONAL_DIGITS), roundSig(b.observed.askNotional, NOTIONAL_DIGITS)),
+          );
           if (qi === null) expect(b.quantityImbalance, tag).toBeNull();
-          else expect(close(b.quantityImbalance!, num(qi), 1e-9, 1e-15), tag).toBe(true);
+          else expect(close(b.quantityImbalance!, num(qi), 0, 1e-9), tag).toBe(true);
           if (ni === null) expect(b.notionalImbalance, tag).toBeNull();
-          else expect(close(b.notionalImbalance!, num(ni), 1e-9, 1e-15), tag).toBe(true);
+          else expect(close(b.notionalImbalance!, num(ni), 0, 1e-9), tag).toBe(true);
           if (b.quantityImbalance !== null) expect(Math.abs(b.quantityImbalance)).toBeLessThanOrEqual(1);
           if (b.notionalImbalance !== null) expect(Math.abs(b.notionalImbalance)).toBeLessThanOrEqual(1);
         } else {
