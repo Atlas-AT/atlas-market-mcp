@@ -512,7 +512,7 @@ async function analyticsMain(): Promise<void> {
       } else v.ok++;
       const bytes = Buffer.byteLength(res.content[0]!.text, "utf8");
       lines.push(
-        `${exchange.padEnd(11)} ${symbol.padEnd(4)} ok ${ms}ms ${bytes}B inst=${d.instrument.exchangeSymbol} m=${d.instrument.contractMultiplier} integrity=${d.integrity.status}` +
+        `${exchange.padEnd(11)} ${symbol.padEnd(4)} ok ${ms}ms ${bytes}B inst=${d.instrument.exchangeSymbol} m=${d.instrument.contractMultiplier} q/s=${d.instrument.quoteAsset}/${d.instrument.settleAsset} nmid=${d.normalized?.mid} integrity=${d.integrity.status}` +
           ` fresh=${d.freshness.status} age=${d.freshness.snapshotAgeMs}ms reliable=${a.reliable} snapshot=${a.snapshotLevels.bids}x${a.snapshotLevels.asks}` +
           ` bid=${d.bestBid} ask=${d.bestAsk} micro=${t.microprice} inside=${t.microprice >= d.bestBid && t.microprice <= d.bestAsk} devBps=${t.micropriceDeviationBps} topImb=${t.quantityImbalance}` +
           ` notionalImb(top${d.levelsReturned.bids})=${d.notionalImbalance} depthImb=${d.depthImbalance}`,
