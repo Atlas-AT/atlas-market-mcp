@@ -91,7 +91,7 @@ export function assessFreshness(input: FreshnessInput): Freshness {
   const { exchangeTime, fetchedAtMs, servedAtMs } = input;
   const retrievalAgeMs = servedAtMs - fetchedAtMs;
 
-  let exchangeTimestamp = exchangeTime.state === "ok" ? exchangeTime.value : null;
+  const exchangeTimestamp = exchangeTime.state === "ok" ? exchangeTime.value : null;
   let snapshotAgeMs: number | null = null;
   let status: FreshnessStatus;
   let statusReason: FreshnessReason | null = null;
@@ -99,8 +99,9 @@ export function assessFreshness(input: FreshnessInput): Freshness {
   if (exchangeTimestamp === null) {
     status = "unknown";
     statusReason = exchangeTime.state === "invalid" ? "invalid_exchange_timestamp" : "missing_exchange_timestamp";
-  } else if (servedAtMs - exchangeTimestamp < -maxFutureSkewMs) {
-    // The exchange claims a time ahead of the local clock: one of the clocks is wrong, so no age can be established.
+  } else if (exchangeTimestamp - fetchedAtMs > maxFutureSkewMs) {
+    // The exchange stamped the snapshot later than this server received it: one of the clocks is wrong, so no
+    // age can be established. Judged against the retrieval time, so a cache hit served later cannot hide it.
     status = "unknown";
     statusReason = "future_exchange_timestamp";
   } else {
@@ -119,7 +120,6 @@ export function assessFreshness(input: FreshnessInput): Freshness {
     statusReason = "retrieval_age_exceeds_threshold";
   }
 
-  if (exchangeTime.state !== "ok") exchangeTimestamp = null;
   return {
     exchangeTimestamp,
     matchingEngineTimestamp: input.matchingEngineTime ?? null,

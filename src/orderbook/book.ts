@@ -303,6 +303,41 @@ export interface BookSummary {
   notionalImbalance: number | null;
 }
 
+/** Significant digits used when reporting size sums and quote-notional sums. */
+export const SIZE_DIGITS = 12;
+export const NOTIONAL_DIGITS = 10;
+
+/** Round to a number of significant digits. Non-finite values and 0 pass through unchanged. */
+export function roundSig(value: number, digits: number): number {
+  if (!Number.isFinite(value) || value === 0) return value;
+  return Number(value.toPrecision(digits));
+}
+
+/** Decimal places in the shortest decimal form of a finite number (handles exponent notation). */
+function decimalPlaces(value: number): number {
+  const text = String(value);
+  const exp = text.indexOf("e");
+  const mantissa = exp === -1 ? text : text.slice(0, exp);
+  const exponent = exp === -1 ? 0 : Number(text.slice(exp + 1));
+  const dot = mantissa.indexOf(".");
+  const fraction = dot === -1 ? 0 : mantissa.length - dot - 1;
+  return Math.max(0, fraction - exponent);
+}
+
+/**
+ * a - b for two decimal prices, rounded to the decimal places the inputs
+ * carry, so that 100.00000002 - 100.00000001 is 0.00000001 and not
+ * 1.0000001e-8.
+ */
+export function exactDifference(a: number, b: number): number {
+  const places = Math.max(decimalPlaces(a), decimalPlaces(b));
+  // toFixed handles at most 100 decimals; beyond that the raw difference is the best available.
+  if (places > 100) return a - b;
+  const diff = Number((a - b).toFixed(places));
+  // Rounding must never erase a real difference or produce a non-finite value.
+  return Number.isFinite(diff) && (diff !== 0 || a === b) ? diff : a - b;
+}
+
 function checkedSum(levels: readonly Level[], f: (l: Level) => number, what: string): number {
   let total = 0;
   for (const level of levels) total += f(level);
@@ -321,9 +356,15 @@ export function imbalance(a: number, b: number): number | null {
   if (!Number.isFinite(a) || !Number.isFinite(b) || a < 0 || b < 0) {
     throw new MarketError("upstream_error", "imbalance inputs must be finite and non-negative");
   }
-  const total = a + b;
-  if (!(total > 0) || !Number.isFinite(total)) return null;
-  const value = (a - b) / total;
+  if (!(Math.max(a, b) > 0)) return null;
+  let value: number;
+  if (Number.isFinite(a + b)) {
+    value = (a - b) / (a + b);
+  } else {
+    // a + b overflows the double range: scale by the larger input first.
+    const scale = Math.max(a, b);
+    value = (a / scale - b / scale) / (a / scale + b / scale);
+  }
   if (!(value >= -1 && value <= 1)) {
     throw new MarketError("upstream_error", "imbalance fell outside [-1, 1]");
   }
@@ -344,8 +385,8 @@ export function summarizeBook(
   const twoSided = bestBid !== null && bestAsk !== null;
   const uncrossed = status === "valid" || status === "locked";
 
-  const mid = twoSided && uncrossed ? (bestBid + bestAsk) / 2 : null;
-  const spread = twoSided ? bestAsk - bestBid : null;
+  const mid = twoSided && uncrossed ? bestBid / 2 + bestAsk / 2 : null;
+  const spread = twoSided ? exactDifference(bestAsk, bestBid) : null;
   const spreadBps = spread !== null && mid !== null && mid > 0 ? (spread / mid) * 10_000 : null;
 
   const bidSize = bids.length > 0 ? checkedSum(bids, (l) => l[1], "bid depth") : null;
@@ -353,6 +394,9 @@ export function summarizeBook(
   const bidNotional = bids.length > 0 ? checkedSum(bids, (l) => l[0] * l[1], "bid notional") : null;
   const askNotional = asks.length > 0 ? checkedSum(asks, (l) => l[0] * l[1], "ask notional") : null;
 
+  // Imbalances are taken from the sums as they are reported (12 and 10 significant digits), so the
+  // published ratio is reproducible from the published depths and carries no float accumulation
+  // noise: 0.1 + 0.2 against 0.3 is exactly balanced.
   const analytics = status === "valid" && bidSize !== null && askSize !== null;
   return {
     bestBid,
@@ -364,8 +408,12 @@ export function summarizeBook(
     askSize,
     bidNotional,
     askNotional,
-    depthImbalance: analytics ? imbalance(bidSize, askSize) : null,
+    depthImbalance: analytics
+      ? imbalance(roundSig(bidSize, SIZE_DIGITS), roundSig(askSize, SIZE_DIGITS))
+      : null,
     notionalImbalance:
-      analytics && bidNotional !== null && askNotional !== null ? imbalance(bidNotional, askNotional) : null,
+      analytics && bidNotional !== null && askNotional !== null
+        ? imbalance(roundSig(bidNotional, NOTIONAL_DIGITS), roundSig(askNotional, NOTIONAL_DIGITS))
+        : null,
   };
 }
