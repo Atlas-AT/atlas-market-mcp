@@ -9,7 +9,7 @@
   <a href="https://modelcontextprotocol.io"><img src="https://img.shields.io/badge/MCP-server-6f42c1" alt="MCP server"></a>
   <img src="https://img.shields.io/badge/language-TypeScript-3178c6?logo=typescript&logoColor=white" alt="TypeScript">
   <img src="https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white" alt="Node >=20">
-  <img src="https://img.shields.io/badge/tests-1407%20passing-brightgreen" alt="Tests: 1407 passing">
+  <img src="https://img.shields.io/badge/tests-1477%20passing-brightgreen" alt="Tests: 1477 passing">
   <a href="https://x.com/intent/post?text=Keyless%20crypto%20market-data%20MCP%20server%3A%20funding%2C%20OI%2C%20orderbook%2C%20basis%20and%20live%20liquidations%20for%20Claude%2FCursor%20agents.&url=https%3A%2F%2Fgithub.com%2FAtlas-AT%2Fatlas-market-mcp&via=traderatlas_"><img src="https://img.shields.io/badge/Share%20on%20X-000000?style=social&logo=x&logoColor=black" alt="Share on X"></a>
 </p>
 
@@ -412,7 +412,7 @@ npm run smoke
 ```
 
 - `npm run build` compiles TypeScript to `dist/`.
-- `npm test` runs the unit tests with mocked HTTP and a mocked WebSocket: **1407 tests across 30 files, all passing** (see TEST_REPORT-v0.3.md; TEST_REPORT.md covers 0.1.0).
+- `npm test` runs the unit tests with mocked HTTP and a mocked WebSocket: **1477 tests across 31 files, all passing** (see TEST_REPORT-v0.3.md; TEST_REPORT.md covers 0.1.0).
 - `npx tsx scripts/smoke-orderbook.ts` is a bounded live check of `get_orderbook` on all three venues (`--quick`, `--analytics`, `--recheck`, `--no-ws`, `--ws-tally=N`).
 - `npm run smoke` is a live check of every tool against the real public endpoints and feeds.
 

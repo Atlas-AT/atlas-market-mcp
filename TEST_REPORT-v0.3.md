@@ -8,8 +8,8 @@ Scope: milestone v0.2.1 (order book reliability and data integrity) and mileston
 
 | Milestone | Verdict | Basis |
 | --- | --- | --- |
-| **v0.2.1 Reliability** | **Ready for review and release**, from commit `7799838` | 1130 of 1130 unit tests at that commit, build and type-check clean, all three venues verified live, no open correctness failure. Contains documented behaviour changes on malformed and degenerate books (section 8). |
-| **v0.3.0 Liquidity Intelligence** | **Ready for review; release after the reviewer accepts the open points in section 16** | 1407 of 1407 unit tests at `a1119c0`, build and type-check clean, all three venues verified live including independent recomputation of bands and estimates. Additive over 0.2.1. |
+| **v0.2.1 Reliability** | **Released** (commit `7799838` is public on `origin/main` with tag `v0.2.1`; not touched by this work). One defect found afterwards by the independent audit applies to it: the Binance liquidation merge rule (M3, section 20). It is fixed on this branch only. | 1130 of 1130 unit tests at that commit, build and type-check clean, all three venues verified live. Contains documented behaviour changes on malformed and degenerate books (section 8). |
+| **v0.3.0 Liquidity Intelligence** | **Ready for review; release after the reviewer accepts the open points in section 16.** The independent audit rated it ship-with-fixes; every blocking finding is fixed and tested (section 20). | 1477 of 1477 unit tests at `ccdb290`, build and type-check clean. All three venues were verified live at `a1119c0`, including independent recomputation of bands and estimates; the audit fixes after that were verified by unit tests only, not re-run live. Additive over 0.2.1 for default calls. |
 
 Neither verdict is a claim of production readiness on the strength of unit tests alone. What was and was not verified against live exchanges is stated in section 13, and remaining limits in section 15.
 
@@ -92,13 +92,13 @@ Phase A gate (tester round 4): all items PASS; 1130 of 1130 tests; no unresolved
 
 ## 6. Files changed
 
-51 files, +25,424 / -154 against `6a2ee2e` (15,571 of the added lines are one JSON regression fixture).
+53 files, +26,461 / -154 against `6a2ee2e`, measured at `ccdb290` (15,571 of the added lines are one JSON regression fixture; later edits to this report are not counted).
 
 - New source: `src/orderbook/book.ts`, `freshness.ts`, `instrument.ts`, `analytics.ts`, `decimal.ts`.
 - Changed source: `src/tools.ts`, `src/http.ts`, `src/server.ts`, `src/exchanges/{types,binance,bybit,hyperliquid}.ts`, `src/liquidations/{stream,binance,bybit,index}.ts`.
 - Not touched: `src/symbols.ts`, `src/errors.ts`, `src/ws.ts`, `src/index.ts`, `src/exchanges/{alias,index}.ts`, `LICENSE`, `tsconfig.json`, assets.
 - Docs: `README.md`, new `CHANGELOG.md`, this report. `TEST_REPORT.md` (0.1.0) is unchanged.
-- Tests: 17 new test files, 4 helper/fixture files, 7 existing test files updated. New script `scripts/smoke-orderbook.ts`.
+- Tests: 18 new test files; 5 new helper and fixture files (`test/analytics-ref.ts`, `test/obhelpers.ts`, `test/phase-a-cases.ts`, `test/fixtures/phase-a-default-orderbook.json`, `test/fixtures/stdio-fetch-stub.mjs`); 6 existing test files updated (`cache`, `edge`, `liq-parse`, `liq-stream`, `liq-tool`, `mcp`; the audit counted 5) and 2 existing helpers updated (`test/helpers.ts`, `test/wsfake.ts`). New script `scripts/smoke-orderbook.ts`.
 - `package.json`: version only. **No dependency added or changed.**
 
 ## 7. Public schema changes
@@ -139,7 +139,7 @@ Legacy values that can differ from 0.2.0, each listed in `CHANGELOG.md`:
 
 0.3.0 over 0.2.1 is additive. A regression test compares 111 default calls against the output of the Phase A checkpoint, key order included: identical except for the added `notionalImbalance`.
 
-Decision recorded: the tester found that the legacy top-level `mid` (12 significant digits) can land a hair outside the spread when prices carry 16 or more significant digits. Containing it would have changed default output, which the brief asks to keep stable, and no supported venue sends such prices. `mid` was therefore left exactly as in 0.2.x, and the limitation is in `CHANGELOG.md`. `analytics.topOfBook.midprice` is the contained value.
+Decision recorded: the tester found that the legacy top-level `mid` (12 significant digits) can land a hair outside the spread when prices carry more than 12 significant digits (for example bid 100.0000000001 and ask 100.0000000002 round to a `mid` of 100). Containing it would have changed default output, which the brief asks to keep stable, and no supported venue sends such prices. `mid` was therefore left exactly as in 0.2.x, and the limitation is in `CHANGELOG.md`. `analytics.topOfBook.midprice` is the contained value.
 
 ## 9. Financial methodology
 
@@ -150,7 +150,7 @@ All prices are quote currency per exchange instrument unit; all sizes are exchan
 - Microprice = (bestAsk x bestBidQty + bestBid x bestAskQty) / (bestBidQty + bestAskQty). Computed as mid + spread x imbalance / 2 with the size difference and sum taken exactly. Always within [bestBid, bestAsk].
 - Band B bps around mid M: lower = M x (1 - B/10,000), upper = M x (1 + B/10,000); bids >= lower and asks <= upper are inside (inclusive; relative tolerance 1e-12 on the boundary comparison only, for float noise in the boundary itself). A side is `complete` only if the snapshot holds a level beyond the boundary; otherwise `partial`. Imbalances are given only when both sides are complete.
 - Execution estimate: buy walks asks upward, sell walks bids downward, last level partly consumed. `base` = exchange instrument quantity; `quote` = quote currency to spend (buy) or proceeds to raise (sell). Slippage bps: buy (vwap - ref) / ref x 10,000; sell (ref - vwap) / ref x 10,000; positive is adverse; references are the mid and the best executable price. Level consumption and completion are decided in exact decimal arithmetic with no tolerance. Nothing is extrapolated beyond visible levels. Estimates are withheld when the snapshot is not `valid` or is known to be stale.
-- Rounding at the tool layer only: prices and estimate fills 15 significant digits, depth sums 12, notionals 10, ratios and bps 6; legacy fields keep their 0.2.x rounding.
+- Rounding at the tool layer only: analytics prices, band bounds, `vwap` and estimate fills 15 significant digits; depth and band quantity sums 12; depth and band notionals 10; `fillPct` 10 (a partial fill is capped at 99.99999999); `micropriceDeviation` 8; ratios, imbalances and bps figures (including both slippage figures) 6; legacy fields keep their 0.2.x rounding.
 - These describe resting liquidity in one snapshot. They are not executed order flow, forecasts or signals, and exclude fees, latency, cancellations, hidden liquidity, market reaction and exchange order rules.
 
 ## 10. Before and after example
@@ -209,19 +209,20 @@ Worth noticing in that example: the top of book is 89% bid-heavy by quantity whi
 | **Phase A gate (`7799838`)** | 23 | 1130 | **1130** | 0 | 0 |
 | Phase B round 1 | 27 | 1268 | 1263 | 5 | 0 |
 | Phase B round 2 | 29 | 1396 | 1393 | 3 | 0 |
-| **Phase B final (`a1119c0`)** | 30 | 1407 | **1407** | 0 | 0 |
+| Phase B checkpoint (`a1119c0`) | 30 | 1407 | **1407** | 0 | 0 |
+| **After audit fixes (`ccdb290`)** | 31 | 1477 | **1477** | 0 | 0 |
 
-Final vitest summary, verbatim (identical on three runs):
+Final vitest summary at `ccdb290`, verbatim (identical on two runs; the `a1119c0` suite of 1407 was identical on three):
 
 ```
- Test Files  30 passed (30)
-      Tests  1407 passed (1407)
-   Duration  17.89s (tests 91%, import 8%, transform 1%)
+ Test Files  31 passed (31)
+      Tests  1477 passed (1477)
+   Duration  18.17s
 ```
 
 Every failure in the intermediate rows was a test written by the tester that exposed an implementation defect (or, in Phase B rounds 2 and 3, a contract the lead then replaced). None was resolved by weakening an assertion; where a test encoded a contract that was deliberately changed, the change is listed in the tester reports and summarised in section 2.
 
-Per file at `a1119c0`: alias 20, analytics-arith-r2 16, analytics-bands 40, analytics-execution 60, analytics-microprice 10, analytics-tool 28, book-validation 152, cache 18, compare 6, coverage 19, decimal 11, edge 14, errors 46, exchanges 43, freshness 92, instrument 64, integrity 75, liq-fixes 54, liq-parse 33, liq-rounding 5, liq-stream 27, liq-tool 36, mcp-orderbook 5, mcp 27, phase-a-default-regression 112, phase-a-r2 66, phase-a-r3 124, phase-a-r4 45, symbols 58, validation 101.
+Per file at `ccdb290`: audit-fixes 70 (new), and unchanged from `a1119c0`: alias 20, analytics-arith-r2 16, analytics-bands 40, analytics-execution 60, analytics-microprice 10, analytics-tool 28, book-validation 152, cache 18, compare 6, coverage 19, decimal 11, edge 14, errors 46, exchanges 43, freshness 92, instrument 64, integrity 75, liq-fixes 54, liq-parse 33, liq-rounding 5, liq-stream 27, liq-tool 36, mcp-orderbook 5, mcp 27, phase-a-default-regression 112, phase-a-r2 66, phase-a-r3 124, phase-a-r4 45, symbols 58, validation 101.
 
 Property tests use a hand-written seeded generator (no dependency) and compare against an independent exact BigInt reference. Invariants checked on thousands of random books: imbalance in [-1, 1]; microprice inside the spread; cumulative band liquidity never decreases as the band widens; filled never exceeds requested or the visible side; fill percentage in [0, 100] and exactly 100 only when complete; complete fills have zero unfilled; buy VWAP not below best ask, sell VWAP not above best bid; slippage versus best never negative and never lower for a larger order; no `NaN` or `Infinity` in serialized output.
 
@@ -320,15 +321,18 @@ On `feat/orderbook-hardening`, oldest first, all on top of `6a2ee2e`:
 | `28fe45f` | Expose opt-in liquidity analytics and notional imbalance in get_orderbook |
 | `92b35dc` | Use exact decimal arithmetic for the book walk and top-of-book imbalance |
 | **`a1119c0`** | **Phase B checkpoint: v0.3.0** (version 0.3.0) |
-| (next) | This report and a one-line output change in `scripts/smoke-orderbook.ts` |
+| `3f9b420` | Add v0.2.1 / v0.3.0 engineering and test report |
+| `f745910` | Fix audit findings: band overflow and float noise, stateless estimates, narrower liquidation merge |
+| `ccdb290` | Add regression tests for the audit findings |
+| (next) | Audit-response section of this report and README test counts |
 
 Departures from the brief's suggested commit sequence: bands, microprice and the execution walk arrived in one commit (`fdcf06e`) because they are one pure module; commit `c9e87d7` also carries the `get_orderbook` description text and the exchange-capped slicing, which should have been separate.
 
 ## 18. Release readiness
 
-- **v0.2.1**: release candidate is commit `7799838`. Its `package.json`, `package-lock.json` and `SERVER_VERSION` say 0.2.1 and its `CHANGELOG.md` has the 0.2.1 section. Releasing it means tagging that commit, not the branch head.
+- **v0.2.1**: already public (`7799838` on `origin/main`, tag `v0.2.1`). This work did not touch `main` or any tag. The liquidation merge defect M3 is in that release; see section 20 for the options.
 - **v0.3.0**: release candidate is the branch head. Requires 0.2.1's changes; it cannot be released without them.
-- No tag, release, npm publish or push was made.
+- No tag, release, npm publish or push was made from this session.
 
 ## 19. Recommended next actions
 
@@ -339,3 +343,33 @@ Departures from the brief's suggested commit sequence: bands, microprice and the
 5. Watch a busy liquidation window on Binance to confirm or refute that the same order is ever pushed twice, and tune or remove the merge rule accordingly.
 6. Verify the wider multiplier prefixes (10000, 1000000, 1M) and add them to `instrument` once established.
 7. For v0.4.0 (cross-exchange liquidity ranking): the `analytics` block is already the same shape on all venues and states its quote currency and units; a per-underlying copy of band quantities would be the main addition needed.
+
+## 20. Response to the independent audit
+
+An independent read-only audit of this branch at `3f9b420` (Gemini 4 Neon; no commands executed by the auditor) rated v0.3.0 ship-with-fixes. This section maps each finding to its fix and test. Fixes are in commit `f745910`, tests in `ccdb290` (`test/audit-fixes.test.ts`, 70 tests, written and run by the tester). Suite after the fixes: 31 files, 1477 tests, 1477 passed, on two runs. Default `get_orderbook` output is unchanged: the 112-test regression against the v0.2.1 checkpoint passes without edits.
+
+The audit was right on every finding listed here. Two statements in the earlier version of this report were wrong because of them: that analytics never fail a call (H1) and that there was no open correctness failure in Phase B (H1, M1).
+
+| Finding | Accepted | Fix | Test (in `test/audit-fixes.test.ts` unless noted) |
+| --- | --- | --- | --- |
+| **H1** band guard checked notional but not quantity; overflow threw or emitted `Infinity` | Yes | All four sums are checked. A band with a sum that does not fit a double is returned with coverage `invalid` and `null` imbalances; the call succeeds. | Pure function and `analyzeLiquidity` with the audit's 3-bid and 2-bid books; tool call on Binance with levels as numbers and as decimal strings (8 tests). |
+| **M1** band imbalances from raw float sums (9.25e-17 for 0.3 against 0.3) | Yes | Band sums are exact decimals converted once; imbalances come from the sums as reported (12 and 10 significant digits), the same rule as the top-level `depthImbalance`. | 0.1 + 0.2 against 0.3 gives exactly 0; a decimal-equal notional case gives exactly 0; 2,000-book property; tool-level reproducibility on three venues. The band property test in `test/analytics-bands.test.ts` now requires exact sums. |
+| **M2** module-level cache broke purity when a caller mutated a level array | Yes | The cache is removed. The exact decimal view is created per call and shared only by the bands and estimates of that call. | The audit's mutation example in both forms, for `estimateExecution` and `analyzeLiquidity` (4 tests). |
+| **M3** Binance merge rule: `EXPIRED`/`CANCELED` left an order open; key built from missing `q`/`p`; `FILLED` before a late `PARTIALLY_FILLED` double counted | Yes | An order is tracked only when original quantity, price, order type and time in force are all present and valid, with quantity and price compared as numbers. Only `NEW` and `PARTIALLY_FILLED` keep an order open; any other status, or none, closes it. A still-open state that arrives after a later state of the same order is dropped. | Terminal, missing and unknown statuses give two events totalling 1.4 (5 tests); missing `q`, `p`, order type or time in force never merge (8); `"10"` and `"10.0"` are one order; `FILLED` before a late partial gives one event of 10; unchanged behaviours re-checked. |
+| **L2** overflow reported as `no_visible_liquidity`; filled notional summed in float | Yes | Fills are summed as exact decimals and converted once. A result that does not fit a double is `unavailable` with the new reason `not_computable`. | Buy 2 base on [[0.1, 1], [0.2, 5]] gives notional exactly 0.3 and VWAP exactly 0.15; the overflow and the 1e-320 underflow cases give `not_computable`. |
+| **L3** `normalized` depth overflow failed the default call | Yes | A scaled value outside the double range is `null`; `toUnderlying` returns `null` for the same case. Ordinary values are computed exactly as before. | `toUnderlying(1e-300, 1e306, 1000)` is `null`; default tool call on a `1000PEPE` book succeeds with `normalized.bidDepth: null`. |
+| **L4** `decimalImbalance` accepted negative input; zero-fill frame with bad price or time counted as ignored | Yes | Negative or non-finite input throws `RangeError`; such a frame is counted as malformed. | 4 input cases; 3 frame cases. |
+| **I1** README slippage digits; coverage wording; `timestamp` comment; smoke script digits; stale test comment | Yes | README states the rounding per field (slippage 6 digits) and that only `coverage.upstreamLevelsRequested` reflects the deeper snapshot; CHANGELOG matches; the `OrderbookData.timestamp` comment names the field per venue (Bybit `ts`); smoke script uses 15 digits; test comment reworded. | Documentation only. The smoke script change was not run (no live calls in the fix round). |
+| Report discrepancies (file counts, `mid` threshold, rounding table, commit row) | Yes | Corrected in sections 6, 8, 9, 11 and 17 of this report. | n/a |
+| Audit test gaps 7 and 8 (environment parsing, mixed Hyperliquid coalescing) | Yes | Tests added; no code change needed. | 20 environment cases with clamping; one coalescing test. |
+| **L1** band boundary uses a relative float tolerance of 1e-12 instead of an exact comparison | Yes, **not fixed** | Deferred. The midpoint is itself a float, so an exact boundary needs the midpoint carried as an exact decimal through the band code; it was not trivial and the audit rates it unlikely on venues with at most 10-digit prices. Effect when it occurs: a level within 1e-12 relative outside the boundary is counted inside, and coverage can read `partial` where it is `complete`. It errs toward withholding an imbalance, not toward over-claiming coverage. | None. |
+| **I2 / F1** first lookup of an aliased symbol probes at the analytics depth | Yes, **not fixed** | Unchanged; already listed in section 15. | None. |
+
+Notes for the reviewer:
+
+- **M3 and the public v0.2.1.** The merge rule as released in v0.2.1 has the M3 defect: a liquidation that follows an `EXPIRED` or `CANCELED` order with the same symbol, side, quantity and price inside one window can be merged into it and lost. No repeated update has been observed on live data in any window watched during this work, so the practical exposure is unknown rather than shown to be zero. The fix exists only on this branch. Options: ship it with v0.3.0, or cut a v0.2.2 from `main` with just the liquidation change. Nothing was done to `main` or to the tag.
+- **Remaining edge of the merge rule.** The feed has no order id. A second order with identical proxy fields, arriving in the same millisecond as a closed one and with an equal or smaller filled amount while still open, would be dropped as a late update. This is the narrow case the rule accepts.
+- **Not re-verified live.** The audit fixes were verified with unit tests only. The last live run (section 13) was on `a1119c0`, before them. The changed paths are the band sums, the estimate totals and the liquidation merge rule; a short `scripts/smoke-orderbook.ts --analytics` run before release would close that gap.
+- **Which new tests discriminate.** The tester could not run the new tests against the pre-fix commit in this environment. From reading the diff, the H1, M1 (pure), M2, M3 a to d, L2, `toUnderlying` and L4 tests would have failed before the fix. Four would not have: the tool-level M1 reproducibility check (6-digit rounding hid the noise), the L3 tool call (JSON already printed `null` for the overflow, though the call path differed), the `NaN`/`Infinity` input cases of L4, and the M3 e and f cases, which pin behaviour that was meant to stay the same.
+- **Performance after the fix.** `analyzeLiquidity` on 1000 levels per side: 0.8 ms median with 8 bands, 1.2 ms with 8 bands and 10 estimates (was 0.5 ms typical before bands used exact sums).
+- **`615b630` and `9b184c1`** are still separate commits. `7799838` is public, so the history below it was left alone.
