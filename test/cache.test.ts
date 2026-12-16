@@ -13,7 +13,13 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 describe("response cache", () => {
   it("defaults match the README (8s / 3s / 4)", () => {
     resetState();
-    expect(getHttpConfig()).toEqual({ timeoutMs: 8000, cacheTtlMs: 3000, concurrency: 4 });
+    expect(getHttpConfig()).toEqual({
+      timeoutMs: 8000,
+      cacheTtlMs: 3000,
+      concurrency: 4,
+      orderbookCacheTtlMs: 0,
+      orderbookStaleMs: 5000,
+    });
   });
 
   it("identical call within TTL hits fetch once", async () => {

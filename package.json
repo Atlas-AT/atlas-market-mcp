@@ -1,6 +1,6 @@
 {
   "name": "atlas-market-mcp",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Keyless crypto perp market-data MCP server: funding, open interest, order books, tickers, basis and live liquidations from Binance USDS-M, Bybit linear and Hyperliquid. Public read-only data, no API keys.",
   "license": "MIT",
   "author": "Trader Atlas",

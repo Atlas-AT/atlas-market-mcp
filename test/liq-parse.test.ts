@@ -17,6 +17,7 @@ import { summarize } from "../src/liquidations/index.js";
 import { installFetch, json, resetState } from "./helpers.js";
 import {
   BINANCE_SAMPLE,
+  BINANCE_SAMPLE_EVENT_LEVEL,
   BYBIT_ACK,
   BYBIT_PONG,
   BYBIT_REJECT,
@@ -25,6 +26,9 @@ import {
   bybitEntry,
   bybitFrame,
 } from "./wsfake.js";
+
+/** A plausible epoch-ms time: round 4 rejects implausible times such as 1 (QA round 4 fixture fix). */
+const TS = 1797350000000;
 
 // ---------------------------------------------------------------------------
 describe("Binance forceOrder parsing", () => {
@@ -44,6 +48,9 @@ describe("Binance forceOrder parsing", () => {
       notional_usd: 0.04092 * 239,
       time: new Date(1797350001138).toISOString(),
       time_ms: 1797350001138,
+      qty_basis: "cumulative_filled",
+      order_qty: 239,
+      last_filled_qty: 239,
     });
     expect(e.notional_usd).toBeCloseTo(9.77988, 8);
   });
@@ -77,28 +84,41 @@ describe("Binance forceOrder parsing", () => {
   });
 
   it("kilo symbols keep the canonical base (1000PEPEUSDT -> 1000PEPE)", () => {
-    const e = parseBinanceMessage(JSON.stringify(binanceEvent("1000PEPEUSDT", "SELL", 0.0123, 100000, 1))).events![0]!;
+    const e = parseBinanceMessage(JSON.stringify(binanceEvent("1000PEPEUSDT", "SELL", 0.0123, 100000, TS))).events![0]!;
     expect(e.exchangeSymbol).toBe("1000PEPEUSDT");
     expect(e.symbol).toBe("1000PEPE");
   });
 
-  it("COIN-M (st: 2) is ignored and counted, not malformed", () => {
-    const coinM = binanceEvent("BTCUSD_PERP", "SELL", 45000, 3, 1, { st: 2 });
-    const r = parseBinanceMessage(JSON.stringify([coinM, binanceEvent("BTCUSDT", "SELL", 45000, 1, 1)]));
-    expect(r.events).toHaveLength(1);
+  it.each(["order", "event"] as const)("COIN-M (st: 2, placed %s-level) is ignored and counted, not malformed", (placement) => {
+    const coinM =
+      placement === "order"
+        ? binanceEvent("BTCUSD_PERP", "SELL", 45000, 3, TS,{ st: 2, ps: "BTCUSD" })
+        : binanceEvent("BTCUSD_PERP", "SELL", 45000, 3, TS,{}, { st: 2, ps: "BTCUSD" }, "event");
+    const r = parseBinanceMessage(JSON.stringify([coinM, binanceEvent("BTCUSDT", "SELL", 45000, 1, TS)]));
+    expect(r.events!.map((e) => e.exchangeSymbol)).toEqual(["BTCUSDT"]);
     expect(r.ignored).toBe(1);
     expect(r.malformed).toBe(0);
   });
 
-  it("st missing is accepted as USDS-M", () => {
-    const ev = binanceEvent("BTCUSDT", "SELL", 45000, 1, 1);
-    delete (ev.o as any).st;
+  it("st missing in BOTH places (per-symbol stream shape) is accepted as USDS-M", () => {
+    const ev = binanceEvent("BTCUSDT", "SELL", 45000, 1, TS, {}, {}, "none");
+    expect("st" in ev).toBe(false);
+    expect("st" in (ev.o as object)).toBe(false);
     expect(parseBinanceMessage(JSON.stringify(ev)).events).toHaveLength(1);
+  });
+
+  it("the documented (event-level) sample parses to the same event as the live (nested) sample", () => {
+    const live = parseBinanceMessage(JSON.stringify(BINANCE_SAMPLE));
+    const documented = parseBinanceMessage(JSON.stringify(BINANCE_SAMPLE_EVENT_LEVEL));
+    expect((BINANCE_SAMPLE.o as any).st).toBe(1);
+    expect((BINANCE_SAMPLE_EVENT_LEVEL as any).st).toBe(1);
+    expect("st" in BINANCE_SAMPLE_EVENT_LEVEL.o).toBe(false);
+    expect(documented).toEqual(live);
   });
 
   it("single-symbol mode ignores other symbols", () => {
     const r = parseBinanceMessage(
-      JSON.stringify([binanceEvent("BTCUSDT", "SELL", 1, 1, 1), binanceEvent("ETHUSDT", "SELL", 1, 1, 1)]),
+      JSON.stringify([binanceEvent("BTCUSDT", "SELL", 1, 1, TS), binanceEvent("ETHUSDT", "SELL", 1, 1, TS)]),
       "BTCUSDT",
     );
     expect(r.events!.map((e) => e.exchangeSymbol)).toEqual(["BTCUSDT"]);
@@ -106,7 +126,7 @@ describe("Binance forceOrder parsing", () => {
   });
 
   it("combined-stream wrapper {stream, data} and arrays", () => {
-    const wrapped = { stream: "!forceOrder@arr", data: [BINANCE_SAMPLE, binanceEvent("BTCUSDT", "BUY", 2, 3, 4)] };
+    const wrapped = { stream: "!forceOrder@arr", data: [BINANCE_SAMPLE, binanceEvent("BTCUSDT", "BUY", 2, 3, TS + 4)] };
     const r = parseBinanceMessage(JSON.stringify(wrapped));
     expect(r.events).toHaveLength(2);
     const single = parseBinanceMessage(JSON.stringify({ stream: "btcusdt@forceOrder", data: BINANCE_SAMPLE }));
@@ -123,23 +143,25 @@ describe("Binance forceOrder parsing", () => {
     expect(parseBinanceMessage(JSON.stringify("string")).malformed).toBe(1);
     expect(parseBinanceMessage("null").malformed).toBe(1);
 
-    const badSide = binanceEvent("BTCUSDT", "SELL", 1, 1, 1);
+    const badSide = binanceEvent("BTCUSDT", "SELL", 1, 1, TS);
     (badSide.o as any).S = "SIDEWAYS";
-    const badPrice = binanceEvent("BTCUSDT", "SELL", "abc", 1, 1);
+    const badPrice = binanceEvent("BTCUSDT", "SELL", "abc", 1, TS);
     (badPrice.o as any).ap = "abc";
-    const zeroQty = binanceEvent("BTCUSDT", "SELL", 1, "0", 1);
-    const negQty = binanceEvent("BTCUSDT", "SELL", 1, "-1", 1);
-    const noSymbol = binanceEvent("", "SELL", 1, 1, 1);
-    const noTime = binanceEvent("BTCUSDT", "SELL", 1, 1, 1);
+    const zeroQty = binanceEvent("BTCUSDT", "SELL", 1, "0", TS);
+    const negQty = binanceEvent("BTCUSDT", "SELL", 1, "-1", TS);
+    const noSymbol = binanceEvent("", "SELL", 1, 1, TS);
+    const noTime = binanceEvent("BTCUSDT", "SELL", 1, 1, TS);
     delete (noTime.o as any).T;
     delete (noTime as any).E;
-    const wrongEvent = { ...binanceEvent("BTCUSDT", "SELL", 1, 1, 1), e: "aggTrade" };
+    const wrongEvent = { ...binanceEvent("BTCUSDT", "SELL", 1, 1, TS), e: "aggTrade" };
     const noO = { e: "forceOrder", E: 1 };
     const frame = [BINANCE_SAMPLE, badSide, badPrice, zeroQty, negQty, noSymbol, noTime, wrongEvent, noO, 42];
     const r = parseBinanceMessage(JSON.stringify(frame));
     expect(r.events).toHaveLength(1);
     expect(r.events![0]!.exchangeSymbol).toBe("SAPIENUSDT");
-    expect(r.malformed).toBe(9);
+    // zeroQty carries z = "0" (nothing executed): a well-formed order with no liquidated quantity -> ignored, not malformed.
+    expect(r.malformed).toBe(8);
+    expect(r.ignored).toBe(1);
   });
 
   it("stream naming and feed spec: lowercase single symbol, all-market, /market route, no subscribe frames", () => {
@@ -152,8 +174,8 @@ describe("Binance forceOrder parsing", () => {
     expect(one.heartbeat).toBeUndefined();
     expect(binanceFeed(null).url).toBe("wss://fstream.binance.com/market/ws/!forceOrder@arr");
     // feed.parse in single mode filters by symbol
-    expect(one.parse(JSON.stringify(binanceEvent("ETHUSDT", "SELL", 1, 1, 1))).ignored).toBe(1);
-    expect(binanceFeed(null).parse(JSON.stringify(binanceEvent("ETHUSDT", "SELL", 1, 1, 1))).events).toHaveLength(1);
+    expect(one.parse(JSON.stringify(binanceEvent("ETHUSDT", "SELL", 1, 1, TS))).ignored).toBe(1);
+    expect(binanceFeed(null).parse(JSON.stringify(binanceEvent("ETHUSDT", "SELL", 1, 1, TS))).events).toHaveLength(1);
   });
 
   it("snapshot limitation text mentions 1000ms", () => {
@@ -177,6 +199,7 @@ describe("Bybit allLiquidation parsing", () => {
         notional_usd: 0.04295 * 15000,
         time: new Date(1797350185962).toISOString(),
         time_ms: 1797350185962,
+        qty_basis: "executed",
       },
       {
         exchange: "bybit",
@@ -188,6 +211,7 @@ describe("Bybit allLiquidation parsing", () => {
         notional_usd: 0.04292 * 704.5,
         time: new Date(1797350186228).toISOString(),
         time_ms: 1797350186228,
+        qty_basis: "executed",
       },
     ]);
   });

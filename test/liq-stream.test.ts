@@ -76,7 +76,7 @@ describe("window timing", () => {
     expect(r.startedAt).toBe(T0 + 1234);
     expect(r.endedAt).toBe(T0 + 11_234);
     expect(r.listenedMs).toBe(10_000);
-    expect(r.stats).toEqual({ messages: 2, malformed: 0, ignored: 0, reconnects: 0 });
+    expect(r.stats).toEqual({ messages: 2, malformed: 0, ignored: 0, merged: 0, reconnects: 0 });
     expect(r.warnings).toEqual([]);
     expect(r.error).toBeUndefined();
   });
@@ -213,7 +213,7 @@ describe("malformed handling in the stream", () => {
     ws.last.receive("b");
     ws.last.receive("c");
     await vi.advanceTimersByTimeAsync(1000);
-    expect(st.result!.stats).toEqual({ messages: 3, malformed: 5, ignored: 2, reconnects: 0 });
+    expect(st.result!.stats).toEqual({ messages: 3, malformed: 5, ignored: 2, merged: 0, reconnects: 0 });
     expect(st.result!.warnings).toEqual(["w"]); // de-duplicated
   });
 
@@ -222,10 +222,10 @@ describe("malformed handling in the stream", () => {
     const st = track(collectFeed(binanceFeed(null), 1000));
     ws.last.open();
     ws.last.receive("not json");
-    ws.last.receive([BINANCE_SAMPLE, { e: "forceOrder", o: { s: "X", S: "?" } }, binanceEvent("BTCUSD_PERP", "SELL", 1, 1, 1, { st: 2 })]);
+    ws.last.receive([BINANCE_SAMPLE, { e: "forceOrder", o: { s: "X", S: "?" } }, binanceEvent("BTCUSD_PERP", "SELL", 1, 1, 1, { st: 2, ps: "BTCUSD" })]);
     await vi.advanceTimersByTimeAsync(1000);
     expect(st.result!.events).toHaveLength(1);
-    expect(st.result!.stats).toEqual({ messages: 2, malformed: 2, ignored: 1, reconnects: 0 });
+    expect(st.result!.stats).toEqual({ messages: 2, malformed: 2, ignored: 1, merged: 0, reconnects: 0 });
   });
 });
 
@@ -271,7 +271,7 @@ describe("reconnect", () => {
     ws.sockets[0]!.fail("read ECONNRESET");
     await vi.advanceTimersByTimeAsync(250);
     ws.sockets[1]!.open();
-    ws.sockets[1]!.receive(binanceEvent("BTCUSDT", "BUY", 1, 1, 1));
+    ws.sockets[1]!.receive(binanceEvent("BTCUSDT", "BUY", 1, 1, T0 + 1)); // was T = 1: implausible since round 4
     await vi.advanceTimersByTimeAsync(1000);
     ws.sockets[1]!.drop(1006);
     await settled();

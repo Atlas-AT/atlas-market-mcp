@@ -110,7 +110,7 @@ describe("tool: symbol mode, both feeds ok", () => {
 
     const b = data.results[0];
     expect(b).toMatchObject({ exchange: "binance", ok: true, supported: true, status: "ok", stream: "btcusdt@forceOrder", coverage: "single symbol: BTCUSDT" });
-    expect(b.stats).toEqual({ messages: 3, malformedSkipped: 0, ignored: 1, reconnects: 0 });
+    expect(b.stats).toEqual({ messages: 3, malformedSkipped: 0, ignored: 1, mergedUpdates: 0, reconnects: 0 });
     expect(b.window.listenedSeconds).toBe(10);
     expect(b.window.from).toBe(new Date(T0).toISOString());
     expect(b.window.to).toBe(new Date(T0 + 10_000).toISOString());
@@ -132,6 +132,9 @@ describe("tool: symbol mode, both feeds ok", () => {
       notional_usd: 90000,
       time: new Date(T0 + 100).toISOString(),
       time_ms: T0 + 100,
+      qty_basis: "cumulative_filled",
+      order_qty: 2,
+      last_filled_qty: 2,
     });
     expect(b.error).toBeUndefined();
 
@@ -474,10 +477,10 @@ describe("tool: windows, empty, truncation", () => {
     await until(() => ws.sockets.length === 1);
     ws.last.open();
     ws.last.receive("{not json");
-    ws.last.receive([BINANCE_SAMPLE, { e: "forceOrder", o: { s: "X" } }, binanceEvent("BTCUSD_PERP", "SELL", 1, 1, 1, { st: 2 })]);
+    ws.last.receive([BINANCE_SAMPLE, { e: "forceOrder", o: { s: "X" } }, binanceEvent("BTCUSD_PERP", "SELL", 1, 1, 1, { st: 2, ps: "BTCUSD" })]);
     await finishWindow(1000);
     const r = st.r!.data.results[0];
-    expect(r.stats).toEqual({ messages: 2, malformedSkipped: 2, ignored: 1, reconnects: 0 });
+    expect(r.stats).toEqual({ messages: 2, malformedSkipped: 2, ignored: 1, mergedUpdates: 0, reconnects: 0 });
     expect(r.summary.count).toBe(1);
     expect(r.events[0]).toMatchObject({ exchangeSymbol: "SAPIENUSDT", side: "long_liquidated", price: 0.04092, qty: 239 });
     expect(r.notes.some((x: string) => /2 malformed/.test(x))).toBe(true);

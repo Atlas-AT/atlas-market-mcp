@@ -22,21 +22,29 @@ describe("order book edge cases", () => {
       mid: null,
       spread: null,
       spreadBps: null,
-      bidDepth: 0,
-      askDepth: 0,
+      // v0.2.1: an empty side has unknown depth (null), not 0.
+      bidDepth: null,
+      askDepth: null,
+      bidDepthUsd: null,
+      askDepthUsd: null,
       depthImbalance: null,
       levelsReturned: { bids: 0, asks: 0 },
+      integrity: { status: "empty", analyticsValid: false },
     });
   });
 
-  it("one-sided book: bid only -> imbalance +1, no spread", async () => {
+  it("one-sided book: bid only -> imbalance null (v0.2.1), no spread", async () => {
     m.bybit.books.BTCUSDT = { b: [["100", "2"]], a: [] };
     installFetch(routeMarket(m));
     const { data } = await run("get_orderbook", { symbol: "BTC", exchange: "bybit" });
     expect(data.bestBid).toBe(100);
     expect(data.bestAsk).toBeNull();
     expect(data.spread).toBeNull();
-    expect(data.depthImbalance).toBe(1);
+    // v0.2.1: a missing side is not directional conviction; legacy returned +1.
+    expect(data.depthImbalance).toBeNull();
+    expect(data.bidDepth).toBe(2);
+    expect(data.askDepth).toBeNull();
+    expect(data.integrity.status).toBe("one_sided");
   });
 
   it("crossed book: negative spread is reported with a 'book is crossed' note", async () => {
@@ -45,7 +53,10 @@ describe("order book edge cases", () => {
     const { data, isError } = await run("get_orderbook", { symbol: "BTC", exchange: "binance" });
     expect(isError).toBe(false);
     expect(data.spread).toBe(-1);
-    expect(data.spreadBps).toBeLessThan(0);
+    // v0.2.1: spreadBps and mid are suppressed for crossed books (legacy: negative bps).
+    expect(data.spreadBps).toBeNull();
+    expect(data.mid).toBeNull();
+    expect(data.integrity.status).toBe("crossed");
     expect(data.note).toContain("book is crossed");
   });
 

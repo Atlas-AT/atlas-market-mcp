@@ -3,7 +3,13 @@ import { clearCache, setHttpConfig } from "../src/http.js";
 import { clearAliasCaches } from "../src/exchanges/index.js";
 import { callTool, type ToolResult } from "../src/tools.js";
 
-export const DEFAULT_HTTP = { timeoutMs: 8000, cacheTtlMs: 3000, concurrency: 4 };
+export const DEFAULT_HTTP = {
+  timeoutMs: 8000,
+  cacheTtlMs: 3000,
+  concurrency: 4,
+  orderbookCacheTtlMs: 0,
+  orderbookStaleMs: 5000,
+};
 
 export function resetState(): void {
   clearCache();

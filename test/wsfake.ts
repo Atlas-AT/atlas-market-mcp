@@ -156,10 +156,22 @@ export const BINANCE_SAMPLE = {
     l: "239",
     z: "239",
     T: 1797350001138,
+    // LIVE shape (verified on the public !forceOrder@arr stream, 2026-12-15): ps and st are INSIDE o
+    // (st 1 = UM, 2 = CM). Binance's documentation shows them at event level instead; see
+    // BINANCE_SAMPLE_EVENT_LEVEL and binanceEvent(..., placement = "event").
     ps: "SAPIENUSDT",
     st: 1,
   },
 };
+
+/** The same sample in the DOCUMENTED shape: ps and st as event-level siblings of o. */
+export const BINANCE_SAMPLE_EVENT_LEVEL = (() => {
+  const { ps, st, ...o } = BINANCE_SAMPLE.o;
+  return { e: BINANCE_SAMPLE.e, E: BINANCE_SAMPLE.E, o, ps, st };
+})();
+
+/** Where binanceEvent() puts ps / st: inside o (live, default), at event level (documented), or nowhere. */
+export type BinanceStPlacement = "order" | "event" | "none";
 
 export const BYBIT_SAMPLE = {
   topic: "allLiquidation.STRKUSDT",
@@ -188,11 +200,23 @@ export function binanceEvent(
   qty: number | string,
   T: number,
   extra: Record<string, unknown> = {},
+  eventExtra: Record<string, unknown> = {},
+  placement: BinanceStPlacement = "order",
 ): Record<string, unknown> {
+  // `extra` patches the order object `o`; `eventExtra` patches the event level. `placement` decides
+  // where the default ps / st: 1 go: inside o as on the live stream (default), at event level as in
+  // Binance's documentation, or nowhere (per-symbol stream shape).
+  const tag = { ps: s, st: 1 };
   return {
     e: "forceOrder",
     E: T + 5,
-    o: { s, S, o: "LIMIT", f: "IOC", q: String(qty), p: String(price), ap: String(price), X: "FILLED", l: String(qty), z: String(qty), T, ps: s, st: 1, ...extra },
+    o: {
+      s, S, o: "LIMIT", f: "IOC", q: String(qty), p: String(price), ap: String(price), X: "FILLED", l: String(qty), z: String(qty), T,
+      ...(placement === "order" ? tag : {}),
+      ...extra,
+    },
+    ...(placement === "event" ? tag : {}),
+    ...eventExtra,
   };
 }
 

@@ -260,7 +260,7 @@ describe("built dist/index.js over real stdio", () => {
       return parsed;
     });
     const init = msgs.find((x) => x.id === 1);
-    expect(init.result.serverInfo).toMatchObject({ name: "atlas-market-mcp", version: "0.2.0" });
+    expect(init.result.serverInfo).toMatchObject({ name: "atlas-market-mcp", version: "0.2.1" });
     const list = msgs.find((x) => x.id === 2);
     expect(list.result.tools.map((t: any) => t.name).sort()).toEqual(TOOL_NAMES);
     const bad = msgs.find((x) => x.id === 3);

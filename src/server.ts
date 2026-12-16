@@ -3,7 +3,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { callTool, inputJsonSchema, tools } from "./tools.js";
 
 export const SERVER_NAME = "atlas-market-mcp";
-export const SERVER_VERSION = "0.2.0";
+export const SERVER_VERSION = "0.2.1";
 
 /**
  * Build the MCP server with every market-data tool registered.
