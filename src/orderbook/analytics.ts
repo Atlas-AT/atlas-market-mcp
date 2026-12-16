@@ -1,0 +1,523 @@
+import type { Level } from "../exchanges/types.js";
+import { classifyBook, imbalance, type IntegrityStatus } from "./book.js";
+
+/**
+ * Deterministic liquidity analytics over ONE validated L2 snapshot. Pure: no
+ * I/O, no clock, no rounding (the tool layer rounds for display).
+ *
+ * Everything here describes resting orders at one instant. None of it is
+ * executed order flow, a forecast, or a trading signal, and nothing is ever
+ * extrapolated beyond the levels in the snapshot.
+ *
+ * Inputs are levels that came through `validateBook`: bids best (highest)
+ * first, asks best (lowest) first, unique prices > 0, sizes > 0. Prices are
+ * quote currency per exchange instrument unit and sizes are exchange
+ * instrument units, so price x size is quote notional.
+ */
+
+export const DEFAULT_BANDS_BPS: readonly number[] = [5, 10, 25, 50];
+export const MIN_BAND_BPS = 0.1;
+export const MAX_BAND_BPS = 1000;
+export const MAX_BANDS = 8;
+export const MAX_ESTIMATES = 10;
+export const MAX_ESTIMATE_AMOUNT = 1e15;
+
+/** Relative tolerance for float noise when comparing a level price with a band boundary. */
+const BOUNDARY_TOLERANCE = 1e-12;
+
+// ---------------------------------------------------------------------------
+// Top of book and microprice
+// ---------------------------------------------------------------------------
+
+export interface TopOfBook {
+  bestBid: number | null;
+  bestAsk: number | null;
+  /** Size resting at the best bid / best ask, in exchange instrument units. */
+  bestBidQuantity: number | null;
+  bestAskQuantity: number | null;
+  /** (bestBid + bestAsk) / 2; null unless the book is valid or locked. */
+  midprice: number | null;
+  /**
+   * (bestAsk x bestBidQuantity + bestBid x bestAskQuantity) / (bestBidQuantity + bestAskQuantity).
+   * A top-of-book quantity-weighted estimator, not a calibrated predictive model.
+   * Null unless the book is valid; always within [bestBid, bestAsk] when present.
+   */
+  microprice: number | null;
+  /** microprice - midprice, in quote currency per exchange instrument unit. */
+  micropriceDeviation: number | null;
+  /** micropriceDeviation / midprice x 10,000. */
+  micropriceDeviationBps: number | null;
+  /** (bestBidQuantity - bestAskQuantity) / (bestBidQuantity + bestAskQuantity), within [-1, 1]. */
+  quantityImbalance: number | null;
+}
+
+/**
+ * Top-of-book figures. Microprice, its deviation and the top-of-book imbalance
+ * need a valid two-sided book with positive total size; they are null for
+ * crossed, locked, one-sided, empty and invalid books. A locked book keeps its
+ * midprice (bid == ask) and nothing else.
+ */
+export function computeTopOfBook(bids: readonly Level[], asks: readonly Level[]): TopOfBook {
+  const status = classifyBook(bids, asks);
+  const none: TopOfBook = {
+    bestBid: null,
+    bestAsk: null,
+    bestBidQuantity: null,
+    bestAskQuantity: null,
+    midprice: null,
+    microprice: null,
+    micropriceDeviation: null,
+    micropriceDeviationBps: null,
+    quantityImbalance: null,
+  };
+  if (status === "invalid") return none;
+
+  const bid = bids[0];
+  const ask = asks[0];
+  const observed: TopOfBook = {
+    ...none,
+    bestBid: bid?.[0] ?? null,
+    bestAsk: ask?.[0] ?? null,
+    bestBidQuantity: bid?.[1] ?? null,
+    bestAskQuantity: ask?.[1] ?? null,
+  };
+  if (bid === undefined || ask === undefined) return observed;
+  if (status === "locked") return { ...observed, midprice: bid[0] };
+  if (status !== "valid") return observed;
+
+  const [bidPrice, bidQty] = bid;
+  const [askPrice, askQty] = ask;
+  const midprice = bidPrice / 2 + askPrice / 2;
+  const quantityImbalance = imbalance(bidQty, askQty);
+  if (quantityImbalance === null || !Number.isFinite(midprice) || !(midprice > 0)) {
+    return { ...observed, midprice: Number.isFinite(midprice) ? midprice : null };
+  }
+
+  // weight = bidQty / (bidQty + askQty) = (1 + imbalance) / 2, which cannot overflow.
+  // microprice = bid + spread x weight: more size on the bid pulls it towards the ask.
+  const spread = askPrice - bidPrice;
+  const weight = (1 + quantityImbalance) / 2;
+  let microprice = bidQty === askQty ? midprice : bidPrice + spread * weight;
+  // Mathematically microprice is inside [bid, ask]; only float rounding at the edges is contained here.
+  if (microprice > askPrice) microprice = askPrice;
+  if (microprice < bidPrice) microprice = bidPrice;
+  const deviation = bidQty === askQty ? 0 : microprice - midprice;
+
+  return {
+    ...observed,
+    midprice,
+    microprice,
+    micropriceDeviation: deviation,
+    micropriceDeviationBps: (deviation / midprice) * 10_000,
+    quantityImbalance,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Price-distance liquidity bands
+// ---------------------------------------------------------------------------
+
+/**
+ * How much of a band one side of the snapshot covers.
+ *
+ *   complete  the snapshot holds a level beyond the band boundary, so every
+ *             visible level inside the band is included
+ *   partial   the snapshot ends inside the band: the observed figures are a
+ *             lower bound and more liquidity may rest between the deepest
+ *             returned level and the boundary
+ *   unknown   no levels on this side, so nothing can be established
+ *   invalid   no valid midpoint (crossed, locked, one-sided, empty or invalid
+ *             book) or an invalid band width
+ */
+export type CoverageState = "complete" | "partial" | "unknown" | "invalid";
+
+export interface DepthBand {
+  /** Half-width of the band around the midpoint, in basis points. */
+  bps: number;
+  /** midpoint x (1 - bps / 10,000); bids at or above it are inside the band. */
+  lowerBound: number | null;
+  /** midpoint x (1 + bps / 10,000); asks at or below it are inside the band. */
+  upperBound: number | null;
+  /** Liquidity observed inside the band in this snapshot. A lower bound unless coverage is complete. */
+  observed: {
+    bidQuantity: number;
+    askQuantity: number;
+    bidNotional: number;
+    askNotional: number;
+    bidLevels: number;
+    askLevels: number;
+  };
+  coverage: { bids: CoverageState; asks: CoverageState; overall: CoverageState };
+  /** (bidQuantity - askQuantity) / (bidQuantity + askQuantity). Null unless both sides are complete. */
+  quantityImbalance: number | null;
+  /** (bidNotional - askNotional) / (bidNotional + askNotional). Null unless both sides are complete. */
+  notionalImbalance: number | null;
+}
+
+function sideInBand(
+  levels: readonly Level[],
+  boundary: number,
+  side: "bids" | "asks",
+): { quantity: number; notional: number; count: number; coverage: CoverageState } {
+  const tolerance = Math.abs(boundary) * BOUNDARY_TOLERANCE;
+  let quantity = 0;
+  let notional = 0;
+  let count = 0;
+  let beyond = false;
+  for (const [price, size] of levels) {
+    const inside = side === "bids" ? price >= boundary - tolerance : price <= boundary + tolerance;
+    if (!inside) {
+      // Levels are best-first, so the first level past the boundary proves the band is fully covered.
+      beyond = true;
+      break;
+    }
+    quantity += size;
+    notional += price * size;
+    count++;
+  }
+  const coverage: CoverageState = levels.length === 0 ? "unknown" : beyond ? "complete" : "partial";
+  return { quantity, notional, count, coverage };
+}
+
+function overallCoverage(a: CoverageState, b: CoverageState): CoverageState {
+  if (a === "invalid" || b === "invalid") return "invalid";
+  if (a === "complete" && b === "complete") return "complete";
+  if (a === "unknown" && b === "unknown") return "unknown";
+  return "partial";
+}
+
+function emptyBand(bps: number): DepthBand {
+  return {
+    bps,
+    lowerBound: null,
+    upperBound: null,
+    observed: { bidQuantity: 0, askQuantity: 0, bidNotional: 0, askNotional: 0, bidLevels: 0, askLevels: 0 },
+    coverage: { bids: "invalid", asks: "invalid", overall: "invalid" },
+    quantityImbalance: null,
+    notionalImbalance: null,
+  };
+}
+
+/** True for a usable band width: a finite number within [MIN_BAND_BPS, MAX_BAND_BPS]. */
+export function isValidBandBps(bps: unknown): bps is number {
+  return typeof bps === "number" && Number.isFinite(bps) && bps >= MIN_BAND_BPS && bps <= MAX_BAND_BPS;
+}
+
+/** De-duplicate and sort band widths ascending. Throws RangeError on an invalid width or too many bands. */
+export function normalizeBands(bandsBps: readonly number[] = DEFAULT_BANDS_BPS): number[] {
+  for (const bps of bandsBps) {
+    if (!isValidBandBps(bps)) {
+      throw new RangeError(`band width must be a number from ${MIN_BAND_BPS} to ${MAX_BAND_BPS} bps`);
+    }
+  }
+  const unique = [...new Set(bandsBps)].sort((a, b) => a - b);
+  if (unique.length === 0 || unique.length > MAX_BANDS) {
+    throw new RangeError(`between 1 and ${MAX_BANDS} bands are supported`);
+  }
+  return unique;
+}
+
+/**
+ * Liquidity within +/- bps of the midpoint, per band. Bands are cumulative
+ * (each includes the narrower ones). Imbalances are reported only when both
+ * sides are completely covered: a ratio built from a truncated side would be
+ * an artefact of where the snapshot happens to end.
+ *
+ * "complete" refers to the visible public book in this snapshot. Hidden and
+ * iceberg liquidity, and RPI orders on Binance and Bybit, are never in it.
+ */
+export function computeDepthBands(
+  bids: readonly Level[],
+  asks: readonly Level[],
+  midprice: number | null,
+  bandsBps: readonly number[] = DEFAULT_BANDS_BPS,
+): DepthBand[] {
+  const usable =
+    midprice !== null && Number.isFinite(midprice) && midprice > 0 && classifyBook(bids, asks) === "valid";
+  return bandsBps.map((bps) => {
+    if (!usable || !isValidBandBps(bps)) return emptyBand(bps);
+    const lowerBound = midprice * (1 - bps / 10_000);
+    const upperBound = midprice * (1 + bps / 10_000);
+    if (!(lowerBound > 0) || !Number.isFinite(upperBound)) return emptyBand(bps);
+
+    const bid = sideInBand(bids, lowerBound, "bids");
+    const ask = sideInBand(asks, upperBound, "asks");
+    if (!Number.isFinite(bid.notional) || !Number.isFinite(ask.notional)) return emptyBand(bps);
+    const overall = overallCoverage(bid.coverage, ask.coverage);
+    const complete = overall === "complete";
+    return {
+      bps,
+      lowerBound,
+      upperBound,
+      observed: {
+        bidQuantity: bid.quantity,
+        askQuantity: ask.quantity,
+        bidNotional: bid.notional,
+        askNotional: ask.notional,
+        bidLevels: bid.count,
+        askLevels: ask.count,
+      },
+      coverage: { bids: bid.coverage, asks: ask.coverage, overall },
+      quantityImbalance: complete ? imbalance(bid.quantity, ask.quantity) : null,
+      notionalImbalance: complete ? imbalance(bid.notional, ask.notional) : null,
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Hypothetical execution-cost estimation
+// ---------------------------------------------------------------------------
+
+export type ExecutionSide = "buy" | "sell";
+/**
+ * "base":  amount is a quantity in exchange instrument units (the unit of level sizes).
+ * "quote": amount is quote currency: for a buy the amount to SPEND, for a sell the PROCEEDS to raise.
+ */
+export type AmountUnit = "base" | "quote";
+
+export interface ExecutionRequest {
+  side: ExecutionSide;
+  amount: number;
+  amountUnit: AmountUnit;
+}
+
+export type ExecutionStatus = "complete" | "partial" | "unavailable" | "invalid";
+
+export type ExecutionReason =
+  /** The visible levels in this snapshot ran out. This says nothing about liquidity deeper in the exchange's book. */
+  | "insufficient_visible_depth"
+  /** The side the order would consume has no levels in the snapshot. */
+  | "no_visible_liquidity"
+  /** The snapshot is crossed, locked, one-sided, empty or invalid, so no estimate is made. */
+  | "snapshot_not_valid"
+  /** The snapshot is known to be stale, so no estimate is made. */
+  | "snapshot_stale"
+  /** The amount is not a finite number > 0 (or exceeds the supported maximum). */
+  | "invalid_amount";
+
+export interface ExecutionEstimate {
+  side: ExecutionSide;
+  requestedAmount: number;
+  amountUnit: AmountUnit;
+  status: ExecutionStatus;
+  reason: ExecutionReason | null;
+  /** Quantity filled from visible levels, in exchange instrument units. */
+  filledQuantity: number;
+  /** Sum of price x quantity over the consumed levels, in quote currency. */
+  filledQuoteNotional: number;
+  /** Requested amount not filled from visible levels, in the requested unit. 0 when complete. */
+  unfilledAmount: number;
+  /** Filled share of the requested amount, 0-100. Exactly 100 only when complete. */
+  fillPct: number;
+  /** filledQuoteNotional / filledQuantity over the filled part; null when nothing was filled. */
+  vwap: number | null;
+  /** Best executable price: best ask for a buy, best bid for a sell. */
+  bestPrice: number | null;
+  /** Price of the last level consumed. */
+  worstPrice: number | null;
+  /** Number of price levels touched, including a partially consumed last level. */
+  levelsConsumed: number;
+  /** Direction-adjusted cost of the filled part vs the midpoint, in bps. Positive is adverse. */
+  slippageVsMidBps: number | null;
+  /** Direction-adjusted cost of the filled part vs the best executable price, in bps. Never negative. */
+  slippageVsBestBps: number | null;
+}
+
+export interface ExecutionContext {
+  /** Midpoint of the snapshot; null when the book has none. */
+  midprice: number | null;
+  /** Set when the snapshot must not be used for estimates; every estimate is then "unavailable". */
+  blocked?: "snapshot_not_valid" | "snapshot_stale" | null;
+}
+
+function emptyEstimate(
+  request: ExecutionRequest,
+  status: ExecutionStatus,
+  reason: ExecutionReason,
+  bestPrice: number | null = null,
+): ExecutionEstimate {
+  const amount = typeof request.amount === "number" && Number.isFinite(request.amount) ? request.amount : 0;
+  return {
+    side: request.side,
+    requestedAmount: amount,
+    amountUnit: request.amountUnit,
+    status,
+    reason,
+    filledQuantity: 0,
+    filledQuoteNotional: 0,
+    unfilledAmount: status === "invalid" ? 0 : amount,
+    fillPct: 0,
+    vwap: null,
+    bestPrice,
+    worstPrice: null,
+    levelsConsumed: 0,
+    slippageVsMidBps: null,
+    slippageVsBestBps: null,
+  };
+}
+
+/** Direction-adjusted slippage in bps: positive means the execution is worse than the reference. */
+export function slippageBps(side: ExecutionSide, vwap: number, reference: number): number | null {
+  if (!Number.isFinite(vwap) || !Number.isFinite(reference) || !(reference > 0)) return null;
+  const value = side === "buy" ? (vwap - reference) / reference : (reference - vwap) / reference;
+  const bps = value * 10_000;
+  return Number.isFinite(bps) ? bps : null;
+}
+
+/**
+ * Walk the book for one hypothetical market order.
+ *
+ * A buy consumes asks from the lowest price upward; a sell consumes bids from
+ * the highest price downward. The last level may be consumed in part. When the
+ * visible levels run out the estimate is "partial": the figures cover only the
+ * part that could be filled and nothing is assumed about deeper liquidity.
+ *
+ * The estimate excludes fees, latency, cancellations, hidden liquidity, market
+ * reaction and exchange-specific order rules (lot size, price bands, limits).
+ */
+export function estimateExecution(
+  bids: readonly Level[],
+  asks: readonly Level[],
+  request: ExecutionRequest,
+  context: ExecutionContext,
+): ExecutionEstimate {
+  const { side, amount, amountUnit } = request;
+  if (
+    (side !== "buy" && side !== "sell") ||
+    (amountUnit !== "base" && amountUnit !== "quote") ||
+    typeof amount !== "number" ||
+    !Number.isFinite(amount) ||
+    !(amount > 0) ||
+    amount > MAX_ESTIMATE_AMOUNT
+  ) {
+    return emptyEstimate(request, "invalid", "invalid_amount");
+  }
+  if (context.blocked) return emptyEstimate(request, "unavailable", context.blocked);
+  if (classifyBook(bids, asks) !== "valid") return emptyEstimate(request, "unavailable", "snapshot_not_valid");
+
+  const levels = side === "buy" ? asks : bids;
+  const best = levels[0];
+  if (best === undefined) return emptyEstimate(request, "unavailable", "no_visible_liquidity");
+  const bestPrice = best[0];
+
+  let filledQuantity = 0;
+  let filledQuote = 0;
+  let filledInUnit = 0;
+  let levelsConsumed = 0;
+  let worstPrice = bestPrice;
+  let complete = false;
+
+  for (const [price, size] of levels) {
+    const need = amount - filledInUnit;
+    if (!(need > 0)) {
+      complete = true;
+      break;
+    }
+    const levelCapacity = amountUnit === "base" ? size : price * size;
+    levelsConsumed++;
+    worstPrice = price;
+    if (levelCapacity >= need) {
+      // Final level, consumed in part (or exactly): take only what is still needed.
+      const quantity = amountUnit === "base" ? need : Math.min(size, need / price);
+      filledQuantity += quantity;
+      filledQuote += amountUnit === "base" ? quantity * price : need;
+      // The requested amount is met exactly: pin the filled total in the requested unit to it.
+      if (amountUnit === "base") filledQuantity = amount;
+      else filledQuote = amount;
+      filledInUnit = amount;
+      complete = true;
+      break;
+    }
+    filledQuantity += size;
+    filledQuote += price * size;
+    filledInUnit += levelCapacity;
+  }
+  if (!complete && !(amount - filledInUnit > 0)) complete = true;
+
+  if (!Number.isFinite(filledQuantity) || !Number.isFinite(filledQuote) || !(filledQuantity > 0)) {
+    return emptyEstimate(request, "unavailable", "no_visible_liquidity", bestPrice);
+  }
+
+  // One level means the VWAP is that level's price exactly. Otherwise it is a weighted mean of the consumed
+  // prices and lies between the best and worst of them; only float rounding at the edges is contained.
+  let vwap = levelsConsumed === 1 ? bestPrice : filledQuote / filledQuantity;
+  const low = Math.min(bestPrice, worstPrice);
+  const high = Math.max(bestPrice, worstPrice);
+  if (vwap < low) vwap = low;
+  if (vwap > high) vwap = high;
+
+  const unfilledAmount = complete ? 0 : amount - filledInUnit;
+  const fillPct = complete ? 100 : Math.min((filledInUnit / amount) * 100, 100 * (1 - Number.EPSILON));
+
+  return {
+    side,
+    requestedAmount: amount,
+    amountUnit,
+    status: complete ? "complete" : "partial",
+    reason: complete ? null : "insufficient_visible_depth",
+    filledQuantity,
+    filledQuoteNotional: filledQuote,
+    unfilledAmount,
+    fillPct,
+    vwap,
+    bestPrice,
+    worstPrice,
+    levelsConsumed,
+    slippageVsMidBps: context.midprice !== null ? slippageBps(side, vwap, context.midprice) : null,
+    slippageVsBestBps: slippageBps(side, vwap, bestPrice),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Assembled analytics
+// ---------------------------------------------------------------------------
+
+export const ANALYTICS_LIMITATIONS: readonly string[] = [
+  "Resting liquidity is not executed order flow: an imbalance describes orders waiting in the book, not buying or selling that happened.",
+  "A snapshot can change before any order reaches the exchange; orders can be cancelled at any time.",
+  "Visible depth is not the complete order book: the snapshot is a top-N view, and hidden, iceberg and RPI liquidity is never shown.",
+  "Execution estimates are hypothetical book walks over this snapshot. They exclude fees, latency, cancellations, hidden liquidity, market reaction and exchange order rules, and are not execution guarantees.",
+  "Microprice is a top-of-book quantity-weighted estimator, not a calibrated predictive model and not a forecast of the next price.",
+  "A single REST snapshot cannot show spoofing, absorption, iceberg orders, aggressive buying or selling, CVD or directional conviction.",
+];
+
+export interface LiquidityAnalytics {
+  methodology: "resting_l2_snapshot";
+  /** Levels per side the analytics were computed over (the whole fetched snapshot, not just the listed top N). */
+  snapshotLevels: { bids: number; asks: number };
+  topOfBook: TopOfBook;
+  depthBands: DepthBand[];
+  executionEstimates: ExecutionEstimate[];
+  limitations: readonly string[];
+}
+
+export interface AnalyticsOptions {
+  bandsBps?: readonly number[];
+  estimates?: readonly ExecutionRequest[];
+  /** Integrity status of the snapshot, when already known. */
+  integrityStatus?: IntegrityStatus;
+  /** True when the snapshot is known to be stale: execution estimates are then withheld. */
+  stale?: boolean;
+}
+
+/** All opt-in analytics for one snapshot. Never throws on a degenerate book: unavailable figures are null. */
+export function analyzeLiquidity(
+  bids: readonly Level[],
+  asks: readonly Level[],
+  options: AnalyticsOptions = {},
+): LiquidityAnalytics {
+  const status = options.integrityStatus ?? classifyBook(bids, asks);
+  const topOfBook = computeTopOfBook(bids, asks);
+  const midprice = status === "valid" ? topOfBook.midprice : null;
+  const blocked = status !== "valid" ? "snapshot_not_valid" : options.stale ? "snapshot_stale" : null;
+  return {
+    methodology: "resting_l2_snapshot",
+    snapshotLevels: { bids: bids.length, asks: asks.length },
+    topOfBook,
+    depthBands: computeDepthBands(bids, asks, midprice, normalizeBands(options.bandsBps ?? DEFAULT_BANDS_BPS)),
+    executionEstimates: (options.estimates ?? [])
+      .slice(0, MAX_ESTIMATES)
+      .map((request) => estimateExecution(bids, asks, request, { midprice, blocked })),
+    limitations: ANALYTICS_LIMITATIONS,
+  };
+}
