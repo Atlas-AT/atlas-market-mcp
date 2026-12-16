@@ -3,7 +3,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { callTool, inputJsonSchema, tools } from "./tools.js";
 
 export const SERVER_NAME = "atlas-market-mcp";
-export const SERVER_VERSION = "0.2.1";
+export const SERVER_VERSION = "0.3.0";
 
 /**
  * Build the MCP server with every market-data tool registered.
@@ -19,7 +19,7 @@ export function createServer(): Server {
     {
       capabilities: { tools: {} },
       instructions:
-        "Keyless, read-only crypto perp market data from Binance USDS-M futures, Bybit linear and Hyperliquid. get_recent_liquidations listens to public WebSocket feeds for a few seconds and reports only what it observed live (Binance and Bybit; not historical). Symbols accept any common form (BTC, BTCUSDT, BTC-USDT). Multi-exchange tools return partial results with a per-exchange error when one venue fails (e.g. geo-blocks). Public data only, not financial advice.",
+        "Keyless, read-only crypto perp market data from Binance USDS-M futures, Bybit linear and Hyperliquid. get_recent_liquidations listens to public WebSocket feeds for a few seconds and reports only what it observed live (Binance and Bybit; not historical). get_orderbook returns one REST snapshot with integrity, freshness and coverage metadata, and optional snapshot analytics (microprice, liquidity bands, hypothetical execution-cost estimates); these describe resting liquidity, not executed order flow, and are not trading signals. Symbols accept any common form (BTC, BTCUSDT, BTC-USDT). Multi-exchange tools return partial results with a per-exchange error when one venue fails (e.g. geo-blocks). Public data only, not financial advice.",
     },
   );
 

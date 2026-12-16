@@ -341,6 +341,15 @@ const QUANTITY_DIGITS = 12;
 const NOTIONAL_OUT_DIGITS = 10;
 const RATIO_DIGITS = 6;
 
+/**
+ * Keep a value that was rounded for display inside the two prices it is known to lie between.
+ * Display rounding alone could otherwise move it past a price that has more digits than the rounding keeps.
+ */
+function within(value: number | null, a: number | null, b: number | null): number | null {
+  if (value === null || a === null || b === null) return value;
+  return Math.min(Math.max(value, Math.min(a, b)), Math.max(a, b));
+}
+
 function formatBand(band: DepthBand) {
   return {
     bps: band.bps,
@@ -369,12 +378,16 @@ function formatEstimate(e: ExecutionEstimate, quoteCurrency: string) {
     quoteCurrency,
     status: e.status,
     reason: e.reason,
-    filledQuantity: round(e.filledQuantity, QUANTITY_DIGITS),
-    filledQuoteNotional: round(e.filledQuoteNotional, NOTIONAL_OUT_DIGITS),
-    unfilledAmount: complete ? 0 : round(e.unfilledAmount, QUANTITY_DIGITS),
+    // A complete fill reports the requested amount itself in the requested unit, not a rounded copy of it.
+    // Fills are reported at 15 significant digits, so display rounding cannot show more than the book holds.
+    filledQuantity:
+      complete && e.amountUnit === "base" ? e.requestedAmount : round(e.filledQuantity, PRICE_DIGITS),
+    filledQuoteNotional:
+      complete && e.amountUnit === "quote" ? e.requestedAmount : round(e.filledQuoteNotional, PRICE_DIGITS),
+    unfilledAmount: complete ? 0 : round(e.unfilledAmount, PRICE_DIGITS),
     // A partial fill never shows as 100, however close rounding brings it.
     fillPct: complete ? 100 : Math.min(round(e.fillPct, 10), 99.99999999),
-    vwap: roundOrNull(e.vwap, PRICE_DIGITS),
+    vwap: within(roundOrNull(e.vwap, PRICE_DIGITS), e.bestPrice, e.worstPrice),
     bestPrice: e.bestPrice,
     worstPrice: e.worstPrice,
     levelsConsumed: e.levelsConsumed,
@@ -394,8 +407,8 @@ function formatAnalytics(a: LiquidityAnalytics, quoteCurrency: string, reliable:
     topOfBook: {
       bestBidQuantity: t.bestBidQuantity,
       bestAskQuantity: t.bestAskQuantity,
-      midprice: roundOrNull(t.midprice, PRICE_DIGITS),
-      microprice: roundOrNull(t.microprice, PRICE_DIGITS),
+      midprice: within(roundOrNull(t.midprice, PRICE_DIGITS), t.bestBid, t.bestAsk),
+      microprice: within(roundOrNull(t.microprice, PRICE_DIGITS), t.bestBid, t.bestAsk),
       micropriceDeviation: roundOrNull(t.micropriceDeviation, 8),
       micropriceDeviationBps: roundOrNull(t.micropriceDeviationBps, RATIO_DIGITS),
       quantityImbalance: roundOrNull(t.quantityImbalance, RATIO_DIGITS),
@@ -457,7 +470,7 @@ async function getOrderbook(args: Args<"get_orderbook">): Promise<ToolResult> {
     levelsReturned: { bids: bids.length, asks: asks.length },
     bestBid: s.bestBid,
     bestAsk: s.bestAsk,
-    mid: roundOrNull(s.mid, 12),
+    mid: within(roundOrNull(s.mid, 12), s.bestBid, s.bestAsk),
     spread: roundOrNull(s.spread, 8),
     spreadBps: roundOrNull(s.spreadBps, 6),
     bidDepth: roundOrNull(s.bidSize, 12),

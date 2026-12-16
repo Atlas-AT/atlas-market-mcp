@@ -314,7 +314,7 @@ export function roundSig(value: number, digits: number): number {
 }
 
 /** Decimal places in the shortest decimal form of a finite number (handles exponent notation). */
-function decimalPlaces(value: number): number {
+export function decimalPlaces(value: number): number {
   const text = String(value);
   const exp = text.indexOf("e");
   const mantissa = exp === -1 ? text : text.slice(0, exp);

@@ -1,5 +1,16 @@
 import type { Level } from "../exchanges/types.js";
-import { classifyBook, imbalance, type IntegrityStatus } from "./book.js";
+import { classifyBook, exactDifference, imbalance, type IntegrityStatus } from "./book.js";
+import {
+  DEC_ZERO,
+  dec,
+  decAdd,
+  decCmp,
+  decMul,
+  decSub,
+  decToNumber,
+  decimalImbalance,
+  type Dec,
+} from "./decimal.js";
 
 /**
  * Deterministic liquidity analytics over ONE validated L2 snapshot. Pure: no
@@ -88,20 +99,22 @@ export function computeTopOfBook(bids: readonly Level[], asks: readonly Level[])
   const [bidPrice, bidQty] = bid;
   const [askPrice, askQty] = ask;
   const midprice = bidPrice / 2 + askPrice / 2;
-  const quantityImbalance = imbalance(bidQty, askQty);
+  // Taken in exact decimal arithmetic: nearly equal sizes would otherwise lose digits to cancellation.
+  const quantityImbalance = decimalImbalance(bidQty, askQty);
   if (quantityImbalance === null || !Number.isFinite(midprice) || !(midprice > 0)) {
     return { ...observed, midprice: Number.isFinite(midprice) ? midprice : null };
   }
 
-  // weight = bidQty / (bidQty + askQty) = (1 + imbalance) / 2, which cannot overflow.
-  // microprice = bid + spread x weight: more size on the bid pulls it towards the ask.
-  const spread = askPrice - bidPrice;
-  const weight = (1 + quantityImbalance) / 2;
-  let microprice = bidQty === askQty ? midprice : bidPrice + spread * weight;
+  // With w = bidQty / (bidQty + askQty), microprice = bid + spread x w, and since the imbalance is
+  // 2w - 1 the deviation from the midpoint is exactly spread x imbalance / 2. Computing the deviation
+  // this way (instead of microprice - midprice) avoids cancelling two nearly equal numbers, and it
+  // cannot overflow. More size on the bid gives a positive deviation: the microprice moves to the ask.
+  const spread = exactDifference(askPrice, bidPrice);
+  const deviation = (spread * quantityImbalance) / 2;
+  let microprice = midprice + deviation;
   // Mathematically microprice is inside [bid, ask]; only float rounding at the edges is contained here.
   if (microprice > askPrice) microprice = askPrice;
   if (microprice < bidPrice) microprice = bidPrice;
-  const deviation = bidQty === askQty ? 0 : microprice - midprice;
 
   return {
     ...observed,
@@ -356,6 +369,45 @@ function emptyEstimate(
   };
 }
 
+interface DecimalLevel {
+  price: Dec;
+  size: Dec;
+  /** price x size, exact. */
+  notional: Dec;
+  priceNumber: number;
+  sizeNumber: number;
+}
+
+/**
+ * Exact decimal view of one side of a book, converted level by level on first
+ * use and remembered per levels array, so several estimates over the same
+ * snapshot convert each level at most once and a small order converts only
+ * the few levels it touches.
+ */
+const decimalCache = new WeakMap<readonly Level[], Array<DecimalLevel | undefined>>();
+
+function decimalLevels(levels: readonly Level[]): { at(index: number): DecimalLevel } {
+  let converted = decimalCache.get(levels);
+  if (!converted) {
+    converted = new Array<DecimalLevel | undefined>(levels.length);
+    decimalCache.set(levels, converted);
+  }
+  const store = converted;
+  return {
+    at(index: number): DecimalLevel {
+      let level = store[index];
+      if (!level) {
+        const [priceNumber, sizeNumber] = levels[index] as Level;
+        const price = dec(priceNumber);
+        const size = dec(sizeNumber);
+        level = { price, size, notional: decMul(price, size), priceNumber, sizeNumber };
+        store[index] = level;
+      }
+      return level;
+    },
+  };
+}
+
 /** Direction-adjusted slippage in bps: positive means the execution is worse than the reference. */
 export function slippageBps(side: ExecutionSide, vwap: number, reference: number): number | null {
   if (!Number.isFinite(vwap) || !Number.isFinite(reference) || !(reference > 0)) return null;
@@ -400,39 +452,66 @@ export function estimateExecution(
   if (best === undefined) return emptyEstimate(request, "unavailable", "no_visible_liquidity");
   const bestPrice = best[0];
 
-  let filledQuantity = 0;
-  let filledQuote = 0;
-  let filledInUnit = 0;
+  // Prices, sizes and amounts are decimals, so the walk runs in exact decimal arithmetic: an order
+  // that exactly matches the visible depth is complete and does not spill into the next level, and
+  // an order one size step larger is partial by exactly that step. No tolerance is applied.
+  const book = decimalLevels(levels);
+  const target = dec(amount);
+  let filledInUnit: Dec = DEC_ZERO;
+  /** Quantity and notional of the levels consumed whole. */
+  let wholeQuantity: Dec = DEC_ZERO;
+  let wholeNotional: Dec = DEC_ZERO;
+  /** The partly consumed final level, when there is one. */
+  let lastQuantity = 0;
+  let lastNotional = 0;
   let levelsConsumed = 0;
   let worstPrice = bestPrice;
   let complete = false;
 
-  for (const [price, size] of levels) {
-    const need = amount - filledInUnit;
-    if (!(need > 0)) {
+  for (let i = 0; i < levels.length; i++) {
+    const need = decSub(target, filledInUnit);
+    if (need.n <= 0n) {
       complete = true;
       break;
     }
-    const levelCapacity = amountUnit === "base" ? size : price * size;
+    const level = book.at(i);
+    const capacity = amountUnit === "base" ? level.size : level.notional;
     levelsConsumed++;
-    worstPrice = price;
-    if (levelCapacity >= need) {
-      // Final level, consumed in part (or exactly): take only what is still needed.
-      const quantity = amountUnit === "base" ? need : Math.min(size, need / price);
-      filledQuantity += quantity;
-      filledQuote += amountUnit === "base" ? quantity * price : need;
-      // The requested amount is met exactly: pin the filled total in the requested unit to it.
-      if (amountUnit === "base") filledQuantity = amount;
-      else filledQuote = amount;
-      filledInUnit = amount;
+    worstPrice = level.priceNumber;
+    const fits = decCmp(capacity, need);
+    if (fits === 0) {
+      // The level is consumed exactly.
+      wholeQuantity = decAdd(wholeQuantity, level.size);
+      wholeNotional = decAdd(wholeNotional, level.notional);
+      filledInUnit = target;
       complete = true;
       break;
     }
-    filledQuantity += size;
-    filledQuote += price * size;
-    filledInUnit += levelCapacity;
+    if (fits > 0) {
+      // Final level, consumed in part: take only what is still needed.
+      if (amountUnit === "base") {
+        lastQuantity = decToNumber(need);
+        lastNotional = decToNumber(decMul(need, level.price));
+      } else {
+        lastNotional = decToNumber(need);
+        lastQuantity = Math.min(level.sizeNumber, lastNotional / level.priceNumber);
+      }
+      filledInUnit = target;
+      complete = true;
+      break;
+    }
+    wholeQuantity = decAdd(wholeQuantity, level.size);
+    wholeNotional = decAdd(wholeNotional, level.notional);
+    filledInUnit = decAdd(filledInUnit, capacity);
   }
-  if (!complete && !(amount - filledInUnit > 0)) complete = true;
+  if (!complete && decCmp(filledInUnit, target) >= 0) complete = true;
+
+  // The filled total in the requested unit is the requested amount itself when the order is complete.
+  const filledQuantity =
+    complete && amountUnit === "base" ? amount : decToNumber(wholeQuantity) + lastQuantity;
+  const filledQuote =
+    complete && amountUnit === "quote" ? amount : decToNumber(wholeNotional) + lastNotional;
+  const filledNumber = complete ? amount : decToNumber(filledInUnit);
 
   if (!Number.isFinite(filledQuantity) || !Number.isFinite(filledQuote) || !(filledQuantity > 0)) {
     return emptyEstimate(request, "unavailable", "no_visible_liquidity", bestPrice);
@@ -446,8 +525,8 @@ export function estimateExecution(
   if (vwap < low) vwap = low;
   if (vwap > high) vwap = high;
 
-  const unfilledAmount = complete ? 0 : amount - filledInUnit;
-  const fillPct = complete ? 100 : Math.min((filledInUnit / amount) * 100, 100 * (1 - Number.EPSILON));
+  const unfilledAmount = complete ? 0 : decToNumber(decSub(target, filledInUnit));
+  const fillPct = complete ? 100 : Math.min((filledNumber / amount) * 100, 100 * (1 - Number.EPSILON));
 
   return {
     side,
